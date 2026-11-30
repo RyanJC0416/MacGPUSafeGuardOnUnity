@@ -328,7 +328,7 @@ struct RenderAdaptCard: View {
     @EnvironmentObject var state: AppState
     var openSettings: () -> Void
 
-    private var targets: [InjectorTarget] { state.injectorTargets }
+    private var targets: [InjectorTarget] { state.injectorTargets.scriptsWithMetaMerged }
     private var synced: Int { targets.filter { $0.status == .inSync }.count }
     private var allSynced: Bool { synced == targets.count && !targets.isEmpty }
 

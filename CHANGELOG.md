@@ -1,5 +1,39 @@
 # XYY_Mac_Helper Changelog
 
+## v2.3.0 - 2026-11-30 - 按"同事首次使用"路径完整实测并修复
+
+### 实测流程
+
+删 App 配置（含旧 bundle 域）→ revert 注入 CL → `p4 clean` 整个 `client/unity`
+（工程文件恢复 P4 默认只读）→ 打开 App → 注入 → 打开 Unity → Play 90 秒 → 退出。
+结果：编译 0 错误、Metal 丢 draw 0 次、无崩溃、渲染资产与 depot 一致。
+
+### 实测中发现并修复
+
+1. **`.meta` 不归 App 管** → 每台机器 Unity 导入时随机生成 GUID，同事之间 GUID 不同。
+   现在 6 个 `.meta`（5 个脚本 + `Performance.meta`）固定在 App 模板里，与脚本一起注入并 `p4 add`。
+2. **新同事没有 CL 就无法注入**（按钮被禁用）。现在 CL 为空时自动找描述含「Mac 适配」的 pending CL，
+   没有就新建一个（只建不提交），并回填到设置里。
+3. **新同事首次打开所有路径为空**。新增自动探测：`p4 set` → P4PORT/CLIENT/USER；`p4 -ztag info`
+   的 clientRoot → `client/unity`；`ProjectVersion.txt` → 匹配的 Unity（Hub 安装优先）。只填空字段。
+4. **退出 Play 后 `urp_renderer.asset` 被写盘（52 行）**。根因是项目自己的 `GraphicsSettingsController`
+   在 Play 中按玩家存档档位调用 `ApplyQualityLevel`，与本工具无关；但同事会以为是工具改的。
+   新增 Editor 护栏：进 Play 前给 URP asset / RendererData / RendererFeature 拍 JSON 快照，
+   回到 Edit 后原样写回并清 dirty。
+   - 第一版把快照放静态字段，进出 Play 的 domain reload 会清空 → 无效（实测仍被写盘）。
+     改存 `SessionState` + `GlobalObjectId`，并在 reload 后的 `delayCall` 与 `quitting` 再兜底一次。
+   - 复测：日志 "Play 期间有 4 个渲染资产被项目画质系统改动，已还原"，`p4 diff` 为空。
+5. **注入写入在部分卷上失败**：`.atomic` 的替换步骤在外置 APFS 卷上报错。改为先原子写、失败退普通写，
+   只读文件先补写权限。
+6. **"刷新没反应"**：比对进行中再点刷新会被直接丢弃；静态清单的初值是"缺模板"。
+   现在排队补做最后一次刷新、显示"比对于 HH:mm:ss"，后台每 9 秒自动比对。
+7. 注入结果里 `Performance.meta` 被每个文件重复报告一次，已去重。
+
+### 实测中观察到、但不属于本工具的问题
+
+- 某些场景里 NodeCanvas 行为树每帧报 `[Collections]读取 DataUnion 数据时检测到类型不匹配：存储类型=obj，请求类型=int`
+  （90 秒 5.3 万次，带完整调用栈），日志 150 万行、帧率从 ~200 掉到 25。是游戏逻辑问题，Windows 上同样存在。
+
 ## v2.2.0 - 2026-11-30 - UI/UX 重做；修复卡死监控在受限宿主下失效
 
 ### 新界面

@@ -28,28 +28,20 @@ struct UnityInjector {
     let p4: P4Manager
 
     // 1. Runtime Play-mode rendering adaptation (Metal)
-    static let innerSafeSpecs: [InjectorTarget] = [
-        InjectorTarget(
-            id: "MacGPUSafeGuard",
-            relativePath: "Assets/scripts/Performance/MacGPUSafeGuard.cs"
-        ),
-        InjectorTarget(
-            id: "MacGPUConfig",
-            relativePath: "Assets/scripts/Performance/MacGPUConfig.cs"
-        ),
-        InjectorTarget(
-            id: "MacMetalBufferGuard",
-            relativePath: "Assets/scripts/Performance/MacMetalBufferGuard.cs"
-        ),
-        InjectorTarget(
-            id: "MacQualityProfile",
-            relativePath: "Assets/scripts/Performance/MacQualityProfile.cs"
-        ),
-        InjectorTarget(
-            id: "MacVgGpuVpFixFeature",
-            relativePath: "Assets/scripts/Performance/MacVgGpuVpFixFeature.cs"
-        ),
-    ]
+    /// 注入清单：5 个脚本 + 各自的 .meta + 目录 meta。
+    /// .meta 必须由 App 提供固定 GUID：如果交给 Unity 导入时生成，每台机器的 GUID 都不一样，
+    /// 任何引用这些脚本的资产（例如 MacGPUConfig.asset）在别人机器上都会变成 Missing Script。
+    static let innerSafeSpecs: [InjectorTarget] = {
+        let dir = "Assets/scripts/Performance"
+        let names = ["MacGPUSafeGuard", "MacGPUConfig", "MacMetalBufferGuard",
+                     "MacQualityProfile", "MacVgGpuVpFixFeature"]
+        var specs: [InjectorTarget] = [InjectorTarget(id: "PerformanceFolderMeta", relativePath: "Assets/scripts/Performance.meta")]
+        for n in names {
+            specs.append(InjectorTarget(id: n, relativePath: "\(dir)/\(n).cs"))
+            specs.append(InjectorTarget(id: n + "Meta", relativePath: "\(dir)/\(n).cs.meta"))
+        }
+        return specs
+    }()
 
 
     private var targetSpecs: [InjectorTarget] {
@@ -113,11 +105,12 @@ struct UnityInjector {
                         withIntermediateDirectories: true
                     )
                     let data = try Data(contentsOf: templateURL)
-                    try data.write(to: targetURL, options: .atomic)
+                    try Self.writeFile(data, to: targetURL)
 
                     var opened: [String] = []
                     var failures: [String] = []
-                    for path in Self.p4PathsFor(targetURL) {
+                    // 清单里已经单独列出了 .meta 和目录 meta，这里只 add 本文件本身，避免重复报告
+                    for path in [targetURL.path] {
                         guard FileManager.default.fileExists(atPath: path) else { continue }
                         if p4.isTracked(file: path) { continue }
                         let r = p4.add(file: path, changelist: changelist)
@@ -130,7 +123,7 @@ struct UnityInjector {
                     }
 
                     if failures.isEmpty {
-                        let detail = opened.isEmpty ? "" : " + p4 add（\(opened.joined(separator: ", "))）"
+                        let detail = opened.isEmpty ? "" : " + p4 add"
                         results.append(InjectorResult(basename: t.basename, action: "已写入\(detail)", ok: true))
                     } else {
                         results.append(InjectorResult(
@@ -155,7 +148,7 @@ struct UnityInjector {
                 }
                 do {
                     let data = try Data(contentsOf: templateURL)
-                    try data.write(to: targetURL, options: .atomic)
+                    try Self.writeFile(data, to: targetURL)
                     results.append(InjectorResult(
                         basename: t.basename,
                         action: tracked ? "p4 edit + 覆盖" : "已覆盖（文件已在 CL 中 opened for add）",
@@ -194,6 +187,20 @@ struct UnityInjector {
         }
 
         return results
+    }
+
+    /// 外置卷 / 部分 APFS 卷上 `.atomic` 的替换步骤会失败（实测 /Volumes/UnityMac 就是），
+    /// 先试原子写，失败退回普通写；只读文件先补写权限。
+    static func writeFile(_ data: Data, to url: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path), !fm.isWritableFile(atPath: url.path) {
+            try? fm.setAttributes([.posixPermissions: NSNumber(value: 0o644)], ofItemAtPath: url.path)
+        }
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            try data.write(to: url)
+        }
     }
 
     /// 一个注入产物在 P4 里需要同时打开的文件：本体、Unity 生成的 .meta、以及所在目录的 .meta。

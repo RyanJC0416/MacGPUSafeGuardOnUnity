@@ -214,7 +214,7 @@ struct PerforceSettings: View {
                     .disabled(state.busy.contains(.p4) || state.p4Error != nil)
                 Spacer()
             }
-            Text("带 ★ 的是描述里含「Mac 适配」的 CL。")
+            Text("带 ★ 的是描述里含「Mac 适配」的 CL。不选也可以：注入时会自动找一个，没有就新建。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             if let err = state.newChangelistError {
@@ -271,18 +271,26 @@ struct PerforceSettings: View {
 struct InjectSettings: View {
     @EnvironmentObject var state: AppState
 
-    private var targets: [InjectorTarget] { state.injectorTargets }
+    private var targets: [InjectorTarget] { state.injectorTargets.scriptsWithMetaMerged }
     private var pending: Bool { targets.contains { $0.status == .drift || $0.status == .missing } }
 
     private var blocker: String? {
         if state.unityProjectPath.isEmpty { return "先在「Unity」里设置工程路径" }
-        if state.defaultChangelist.isEmpty { return "先在「Perforce」里选一个 CL" }
         return nil
     }
 
     var body: some View {
         Card(title: "Mac Render Adapt", icon: "cpu", subtitle: "Assets/scripts/Performance/") {
-            MiniButton(icon: "arrow.clockwise", help: "重新比对") { state.refreshInjector() }
+            HStack(spacing: 4) {
+                if state.busy.contains(.injector) {
+                    ProgressView().controlSize(.mini)
+                } else if let at = state.injectorCheckedAt {
+                    Text("比对于 \(Self.timeFmt.string(from: at))")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+                MiniButton(icon: "arrow.clockwise", help: "重新比对（每 9 秒也会自动比对）") { state.refreshInjector() }
+            }
         } content: {
             VStack(spacing: 0) {
                 ForEach(Array(targets.enumerated()), id: \.element.id) { idx, t in
@@ -319,7 +327,7 @@ struct InjectSettings: View {
                 } else if let blocker {
                     Text(blocker).font(.system(size: 11)).foregroundStyle(.orange)
                 } else if !pending {
-                    Text("5 个文件与 App 内模板逐字节一致").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("脚本与 .meta 均与 App 内模板逐字节一致").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Spacer()
             }
@@ -354,6 +362,10 @@ struct InjectSettings: View {
             }
         }
     }
+
+    static let timeFmt: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f
+    }()
 
     private func bullet(_ t: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {

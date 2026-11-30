@@ -32,6 +32,7 @@ final class AppState: ObservableObject {
     @Published var lastApplyResults: [InjectorResult] = []
     @Published var processList: String = ""
     @Published var unityProcesses: UnityProcessSnapshot = UnityProcessSnapshot()
+    @Published var injectorCheckedAt: Date? = nil
     @Published var updateStatus: UpdateStatus = .idle
     /// 启动时静默检查失败的原因（不弹红字，仅用于排查/日志）
     @Published var lastSilentUpdateError: String = ""
@@ -43,6 +44,7 @@ final class AppState: ObservableObject {
     @Published private(set) var busy: Set<BusyKind> = []
 
     private var refreshTimer: Timer?
+    private var injectorTick = 0
 
     var pathsDriftedFromRunningWatchdog: Bool {
         guard watchdogStatus.running, let cfg = watchdogRunningConfig else { return false }
@@ -76,6 +78,7 @@ final class AppState: ObservableObject {
         self.unityEditorBinary = d.string(forKey: DefaultsKey.unityEditorBinary) ?? ""
         self.defaultChangelist = d.string(forKey: DefaultsKey.defaultChangelist) ?? ""
         self.p4Password = d.string(forKey: DefaultsKey.p4Password) ?? ""
+        autoFillMissingSettings()
         startBackgroundRefresh()
         // 启动时静默检查：失败不打扰（上次是 Keychain 里过期的 token 导致一开窗就挂红字）
         checkForUpdates(interactive: false)
@@ -282,15 +285,24 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 用户点刷新时如果上一次比对还没回来，以前是直接 return —— 看起来就是"点了没反应"。
+    /// 现在排一个"再来一次"，保证最后一次点击的结果一定会显示。
+    private var injectorRefreshPending = false
+
     func refreshInjector() {
-        guard !busy.contains(.injector) else { return }
+        if busy.contains(.injector) { injectorRefreshPending = true; return }
         busy.insert(.injector)
         let inj = makeInjector(channel: .innerSafe)
         Task.detached(priority: .userInitiated) {
             let targets = inj.check()
             await MainActor.run {
                 self.injectorTargets = targets
+                self.injectorCheckedAt = Date()
                 self.busy.remove(.injector)
+                if self.injectorRefreshPending {
+                    self.injectorRefreshPending = false
+                    self.refreshInjector()
+                }
             }
         }
     }
@@ -299,9 +311,36 @@ final class AppState: ObservableObject {
         guard !busy.contains(.apply) else { return }
         busy.insert(.apply)
         let inj = makeInjector(channel: .innerSafe)
-        let cl = defaultChangelist
+        let p4 = makeP4()
+        let current = defaultChangelist
         Task.detached(priority: .userInitiated) {
-            let results = inj.apply(changelist: cl)
+            // 同事第一次用时没有现成 CL：找一个描述含「Mac 适配」的 pending CL，没有就建一个。
+            // 用户已手动选了 CL 就尊重用户选择。
+            var cl = current
+            var clNote: String? = nil
+            if cl.isEmpty {
+                let (env, envErr) = p4.readEnv()
+                if envErr == nil {
+                    let (list, _) = p4.listPendingChangelists(env: env)
+                    if let mac = list.first(where: { $0.isMacAdaptation }) {
+                        cl = mac.id
+                        clNote = "使用已有 CL \(mac.id)"
+                    } else {
+                        let (newId, err) = p4.createChangelist(description: "[Mac 适配] XYY_Mac_Helper 注入（只 checkout，不提交）")
+                        if let newId { cl = newId; clNote = "新建 CL \(newId)" }
+                        else if let err { clNote = "建 CL 失败：\(err)" }
+                    }
+                }
+            }
+            let picked = cl
+            let note = clNote
+            if !picked.isEmpty && picked != current {
+                await MainActor.run { self.defaultChangelist = picked; self.refreshP4() }
+            }
+            var results = inj.apply(changelist: picked)
+            if let note {
+                results.insert(InjectorResult(basename: "(CL)", action: note, ok: !note.contains("失败")), at: 0)
+            }
             let targets = inj.check()
             await MainActor.run {
                 self.lastApplyResults = results
@@ -421,8 +460,13 @@ final class AppState: ObservableObject {
         guard refreshTimer == nil else { return }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.refreshWatchdog()
-                self?.refreshProcessList()
+                guard let self else { return }
+                self.refreshWatchdog()
+                self.refreshProcessList()
+                // 工程文件会在 App 之外变化（p4 sync / clean / revert），每 ~9 秒重新比对一次注入状态，
+                // 否则 UI 会一直停在旧结论上（11 个小文件的 sha256，开销可忽略）
+                self.injectorTick += 1
+                if self.injectorTick % 3 == 0 { self.refreshInjector() }
             }
         }
     }
@@ -431,4 +475,34 @@ final class AppState: ObservableObject {
         refreshTimer?.invalidate()
         refreshTimer = nil
     }
+    /// 新同事第一次打开：p4 / 工程 / Unity 路径都是空的。能探测的先填上，只填空字段。
+    func autoFillMissingSettings() {
+        let needs = p4Binary.isEmpty || p4Port.isEmpty || p4Client.isEmpty || unityProjectPath.isEmpty || unityEditorBinary.isEmpty
+        guard needs else { return }
+        let cur = (p4Binary, p4Port, p4Client, p4User, unityProjectPath, unityEditorBinary)
+        Task.detached(priority: .utility) {
+            var bin = cur.0, port = cur.1, client = cur.2, user = cur.3, project = cur.4, editor = cur.5
+            if bin.isEmpty, let b = AutoDetect.p4Binary() { bin = b }
+            if !bin.isEmpty, port.isEmpty || client.isEmpty || user.isEmpty {
+                let s = AutoDetect.p4Settings(binary: bin)
+                if port.isEmpty, let v = s.port { port = v }
+                if client.isEmpty, let v = s.client { client = v }
+                if user.isEmpty, let v = s.user { user = v }
+            }
+            if project.isEmpty, !bin.isEmpty,
+               let p = AutoDetect.unityProject(binary: bin, port: port, client: client, user: user) { project = p }
+            if editor.isEmpty, !project.isEmpty, let e = AutoDetect.unityEditor(forProject: project) { editor = e }
+            let r = (bin, port, client, user, project, editor)
+            await MainActor.run {
+                if self.p4Binary.isEmpty { self.p4Binary = r.0 }
+                if self.p4Port.isEmpty { self.p4Port = r.1 }
+                if self.p4Client.isEmpty { self.p4Client = r.2 }
+                if self.p4User.isEmpty { self.p4User = r.3 }
+                if self.unityProjectPath.isEmpty { self.unityProjectPath = r.4 }
+                if self.unityEditorBinary.isEmpty { self.unityEditorBinary = r.5 }
+                self.refreshInjector()
+            }
+        }
+    }
+
 }

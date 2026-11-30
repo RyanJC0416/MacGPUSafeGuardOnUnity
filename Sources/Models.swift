@@ -132,6 +132,21 @@ struct InjectorTarget: Identifiable, Hashable {
     var status: FileStatus = .templateMissing
 
     var basename: String { (relativePath as NSString).lastPathComponent }
+    var isMeta: Bool { relativePath.hasSuffix(".meta") }
+}
+
+extension Array where Element == InjectorTarget {
+    /// 给 UI 用：只列脚本，meta 的状态合并到对应脚本上（任何一个不一致，脚本就显示不一致）
+    var scriptsWithMetaMerged: [InjectorTarget] {
+        let byPath = Dictionary(uniqueKeysWithValues: map { ($0.relativePath, $0) })
+        return filter { !$0.isMeta }.map { script in
+            var t = script
+            if let meta = byPath[script.relativePath + ".meta"], meta.status != .inSync, t.status == .inSync {
+                t.status = meta.status
+            }
+            return t
+        }
+    }
 }
 
 /// 工程自有文件的补丁条目（不是模板复制，而是往已有文件里插带标记的补丁块）。

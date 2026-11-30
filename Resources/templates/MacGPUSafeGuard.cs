@@ -547,6 +547,13 @@ namespace Performance.MacGPU
 
             EditorApplication.playModeStateChanged -= OnPlayModeChanged;
             EditorApplication.playModeStateChanged += OnPlayModeChanged;
+            EditorApplication.quitting -= RestoreRenderAssets;
+            EditorApplication.quitting += RestoreRenderAssets;
+
+            // 退出 Play 后的 domain reload 可能晚于 EnteredEditMode 事件，回调会被错过。
+            // 只要已经回到 Edit 且 SessionState 里还有快照，就在这里补做一次还原。
+            if (!EditorApplication.isPlayingOrWillChangePlaymode)
+                EditorApplication.delayCall += RestoreRenderAssets;
 
             // 清掉上一次异常退出留下的标记
             try
@@ -566,14 +573,108 @@ namespace Performance.MacGPU
             switch (change)
             {
                 case PlayModeStateChange.ExitingEditMode:
+                    SnapshotRenderAssets();
                     StartHeartbeat();
                     break;
-                case PlayModeStateChange.EnteredEditMode:
                 case PlayModeStateChange.ExitingPlayMode:
                     StopHeartbeat();
                     // 退出 Play 时把档位还原，别把编辑器里的内存态带走
                     try { MacQualityProfile.Restore(); } catch { }
                     break;
+                case PlayModeStateChange.EnteredEditMode:
+                    StopHeartbeat();
+                    try { MacQualityProfile.Restore(); } catch { }
+                    RestoreRenderAssets();
+                    break;
+            }
+        }
+
+        // ── 渲染资产护栏（仅 Mac Editor）────────────────────────────────────
+        // 实测：项目自己的画质系统（GraphicsSettingsController → 各 feature 的 ApplyQualityLevel）
+        // 在 Play 里按玩家存档档位改 RendererFeature 的序列化字段，Unity 退出 Play 后会把
+        // urp_renderer.asset 写回磁盘（一次 52 行：体积云采样步数等），而且会把 P4 只读文件改成可写。
+        // 同事会以为是 Mac 适配工具改了工程。这里进 Play 前给 URP asset 与所有 RendererData /
+        // RendererFeature 拍 JSON 快照，回到 Edit 后原样写回内存并清掉 dirty 标记——资产不会被写盘。
+
+        // 快照必须放在 SessionState：进/出 Play 都会 domain reload，静态字段会被清空
+        // （第一版就是因为存在静态 List 里，退出 Play 时快照已经没了，护栏形同虚设）。
+        private const string C_SNAPSHOT_KEY = "XYY_Mac_Helper.RenderAssetSnapshot";
+
+        [Serializable] private class SnapEntry { public string gid; public string json; }
+        [Serializable] private class SnapList { public List<SnapEntry> items = new List<SnapEntry>(); }
+
+        private static void SnapshotRenderAssets()
+        {
+            var list = new SnapList();
+            try
+            {
+                foreach (var o in CollectRenderAssets())
+                {
+                    var gid = GlobalObjectId.GetGlobalObjectIdSlow(o).ToString();
+                    list.items.Add(new SnapEntry { gid = gid, json = EditorJsonUtility.ToJson(o) });
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[MacGPUSafeGuard] 渲染资产快照失败：{e.Message}");
+            }
+            SessionState.SetString(C_SNAPSHOT_KEY, JsonUtility.ToJson(list));
+        }
+
+        private static void RestoreRenderAssets()
+        {
+            string raw = SessionState.GetString(C_SNAPSHOT_KEY, "");
+            SessionState.EraseString(C_SNAPSHOT_KEY);
+            if (string.IsNullOrEmpty(raw))
+                return;
+
+            SnapList list;
+            try { list = JsonUtility.FromJson<SnapList>(raw); }
+            catch { return; }
+            if (list?.items == null || list.items.Count == 0)
+                return;
+
+            int changed = 0;
+            foreach (var e in list.items)
+            {
+                if (!GlobalObjectId.TryParse(e.gid, out var id)) continue;
+                var obj = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id);
+                if (obj == null) continue;
+                try
+                {
+                    if (EditorJsonUtility.ToJson(obj) == e.json)
+                        continue;
+                    EditorJsonUtility.FromJsonOverwrite(e.json, obj);
+                    EditorUtility.ClearDirty(obj);
+                    changed++;
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[MacGPUSafeGuard] 还原 {obj.name} 失败：{ex.Message}");
+                }
+            }
+            if (changed > 0)
+                Debug.Log($"[MacGPUSafeGuard] Play 期间有 {changed} 个渲染资产被项目画质系统改动，已还原为进 Play 前的状态，不会写盘。");
+        }
+
+        private static IEnumerable<UnityEngine.Object> CollectRenderAssets()
+        {
+            var asset = UniversalRenderPipeline.asset;
+            if (asset == null)
+                yield break;
+            if (EditorUtility.IsPersistent(asset)) yield return asset;
+            var field = typeof(UniversalRenderPipelineAsset).GetField("m_RendererDataList",
+                BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance);
+            if (!(field?.GetValue(asset) is ScriptableRendererData[] datas))
+                yield break;
+            foreach (var data in datas)
+            {
+                if (data == null) continue;
+                if (EditorUtility.IsPersistent(data)) yield return data;
+                var features = data.rendererFeatures;
+                if (features == null) continue;
+                foreach (var f in features)
+                    if (f != null && EditorUtility.IsPersistent(f)) yield return f;
             }
         }
 #endif
