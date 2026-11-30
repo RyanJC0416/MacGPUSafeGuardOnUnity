@@ -17,7 +17,7 @@ enum InjectorChannel: String, Sendable {
 
     var displayName: String {
         switch self {
-        case .innerSafe: return "Mac GPU Safe Guard"
+        case .innerSafe: return "Mac Render Adapt"
         case .sceneGuard: return "SceneGuard"
         case .sceneGuardTools: return "SceneGuard Tools"
         }
@@ -29,7 +29,7 @@ struct UnityInjector {
     let unityProjectPath: String
     let p4: P4Manager
 
-    // 1. Runtime Play-mode GPU protection (existing)
+    // 1. Runtime Play-mode rendering adaptation (Metal)
     static let innerSafeSpecs: [InjectorTarget] = [
         InjectorTarget(
             id: "MacGPUSafeGuard",
@@ -38,6 +38,14 @@ struct UnityInjector {
         InjectorTarget(
             id: "MacGPUConfig",
             relativePath: "Assets/scripts/Performance/MacGPUConfig.cs"
+        ),
+        InjectorTarget(
+            id: "MacMetalBufferGuard",
+            relativePath: "Assets/scripts/Performance/MacMetalBufferGuard.cs"
+        ),
+        InjectorTarget(
+            id: "MacQualityProfile",
+            relativePath: "Assets/scripts/Performance/MacQualityProfile.cs"
         ),
         InjectorTarget(
             id: "MacVgGpuVpFixFeature",
@@ -132,6 +140,7 @@ struct UnityInjector {
             case .templateMissing:
                 results.append(InjectorResult(basename: t.basename, action: "ERROR: bundled template not found", ok: false))
             case .missing:
+                // 注入文件归 App 自己的 GitHub 仓库所有：只写文件，不进 P4。
                 do {
                     try FileManager.default.createDirectory(
                         at: targetURL.deletingLastPathComponent(),
@@ -139,30 +148,31 @@ struct UnityInjector {
                     )
                     let data = try Data(contentsOf: templateURL)
                     try data.write(to: targetURL, options: .atomic)
-                    let addR = p4.add(file: targetURL.path, changelist: changelist)
-                    if addR.ok {
-                        results.append(InjectorResult(basename: t.basename, action: "wrote + p4 add ok", ok: true))
-                    } else {
-                        let snippet = (addR.stderr.isEmpty ? addR.stdout : addR.stderr)
-                            .prefix(240)
-                        results.append(InjectorResult(basename: t.basename, action: "wrote, p4 add FAILED: \(snippet)", ok: false))
-                    }
+                    results.append(InjectorResult(basename: t.basename, action: "wrote (app-owned, not added to P4)", ok: true))
                 } catch {
                     results.append(InjectorResult(basename: t.basename, action: "ERROR (write): \(error.localizedDescription)", ok: false))
                 }
             case .drift:
-                let editR = p4.edit(file: targetURL.path, changelist: changelist)
-                if !editR.ok {
-                    let snippet = (editR.stderr.isEmpty ? editR.stdout : editR.stderr).prefix(240)
-                    results.append(InjectorResult(basename: t.basename, action: "p4 edit FAILED: \(snippet)", ok: false))
-                    continue
+                // 已存在的文件：能 checkout 就 checkout（只 edit，不 submit），否则直接覆盖。
+                let tracked = p4.isTracked(file: targetURL.path)
+                if tracked {
+                    let editR = p4.checkout(file: targetURL.path, changelist: changelist)
+                    if !editR.ok {
+                        let snippet = (editR.stderr.isEmpty ? editR.stdout : editR.stderr).prefix(240)
+                        results.append(InjectorResult(basename: t.basename, action: "p4 edit FAILED: \(snippet)", ok: false))
+                        continue
+                    }
                 }
                 do {
                     let data = try Data(contentsOf: templateURL)
                     try data.write(to: targetURL, options: .atomic)
-                    results.append(InjectorResult(basename: t.basename, action: "p4 edit ok + content overwritten", ok: true))
+                    results.append(InjectorResult(
+                        basename: t.basename,
+                        action: tracked ? "p4 edit ok + content overwritten" : "wrote (untracked, not added to P4)",
+                        ok: true
+                    ))
                 } catch {
-                    results.append(InjectorResult(basename: t.basename, action: "p4 edit ok but write FAILED: \(error.localizedDescription)", ok: false))
+                    results.append(InjectorResult(basename: t.basename, action: "write FAILED: \(error.localizedDescription)", ok: false))
                 }
             }
         }

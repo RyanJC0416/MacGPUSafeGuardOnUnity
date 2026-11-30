@@ -88,8 +88,8 @@ namespace Performance.MacGPU
                         Settings.VMDepthShadowProjectionBias,
                         0f));
 
-                    if (Settings.depthPyramid != null)
-                        cmd.SetGlobalTexture(EcoEngine.Rendering.VirtualMeshShaderProperties.DepthPyramid, Settings.depthPyramid);
+                    // 2026-11-30 版引擎已移除 Settings.depthPyramid / VirtualMeshShaderProperties.DepthPyramid，
+                    // 深度金字塔由 VGVisibilityPass 自己绑到全局；这里不再重复设置。
 
                     cmd.SetComputeConstantBufferParam(cs, EcoEngine.Rendering.VirtualMeshShaderProperties.PrefabDispatchRanges,
                         vmmm.GlobalPrefabDispatchRangeBuffer, 0, 8192);

@@ -85,6 +85,15 @@ struct InjectorTarget: Identifiable, Hashable {
     var basename: String { (relativePath as NSString).lastPathComponent }
 }
 
+/// 工程自有文件的补丁条目（不是模板复制，而是往已有文件里插带标记的补丁块）。
+struct PatchRow: Identifiable, Hashable {
+    let id: String
+    let target: String
+    let note: String
+    var statusText: String = "unknown"
+    var ok: Bool = true
+}
+
 struct InjectorResult: Identifiable, Hashable {
     let id = UUID()
     let basename: String

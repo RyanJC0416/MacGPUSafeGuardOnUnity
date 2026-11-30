@@ -138,6 +138,18 @@ struct P4Manager {
         return Shell.run(p4Binary, args: args, cwd: cwd, env: p4Env)
     }
 
+    /// 只做 checkout 语义的封装：`p4 edit` 成功即已 checkout。
+    /// 本 App 不允许 submit / add —— 注入文件归 App 自己的仓库所有。
+    func checkout(file: String, changelist: String) -> ShellResult {
+        edit(file: file, changelist: changelist)
+    }
+
+    /// 该文件是否已在 P4 版本库里被跟踪（决定能不能 `p4 edit`）。
+    func isTracked(file: String) -> Bool {
+        let r = Shell.run(p4Binary, args: ["files", "-e", file], cwd: cwd, env: p4Env)
+        return r.ok && !r.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     func add(file: String, changelist: String) -> ShellResult {
         var args = ["add"]
         if !changelist.isEmpty { args += ["-c", changelist] }

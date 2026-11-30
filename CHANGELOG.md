@@ -1,5 +1,72 @@
 # MacGPUSafeGuard Changelog
 
+## v2.0.0 - 2026-11-30 - Mac 渲染适配重做（按根因，不整体降级）
+
+### 背景
+
+v1 的 PlayMode 保护靠一张 RendererFeature 黑名单：SSGI / SSR / 体积云 / 体积光 / 海面 /
+雾 / 天空 / SSS / GTAO / 接触阴影 / 材质云 / FFT 全部 `SetActive(false)`，
+并且会把 `m_Active=0` 写进 `urp_renderer.asset`。结果是画面整体掉一个世代、
+"世界几何全没"、以及靠 dummy ComputeBuffer 兜底引入的崩溃级花屏。
+本次按 2026-11-30 版 `EcoEngine.Runtime.dll` 反编译重做。
+
+### 根因（已定位并写进代码注释）
+
+- **Metal 丢 draw**：shader 声明了 StructuredBuffer 但槽位为空时，Metal 会整段丢弃 draw
+  （DX11 数 0 照画）。`ReflectionProbesProcessCore.UploadProbesBufferData()` 在
+  体素探针数组为空时调 `AllocPipelineCB(count=0)` 直接抛异常，
+  `BindProbesGlobals()` 没跑到 → `g_VoxelProbeBuffer` 从未绑定 →
+  所有走 TC 光照的 shader（Stone/Terrain/Grass/Trunk/Water/Hair/Cloth…）按视角消失。
+  引擎新版已自己给 MultiLight cluster buffer 加了 dummy，但体素探针这条路没修。
+- **v1 的 dummy 为什么崩**：它在 `beginContextRendering` 无条件覆盖
+  `g_VoxelLightBuffer` / `_GrassWorldMatrix` 等**引擎已经绑了真数据**的槽位，
+  1 元素 dummy 被当 instance/indirect 读 → GPU 花屏。
+- **VG**：项目 2026-11-30 版已把 `[Engine] Virtual Geometry` / `[Engine] Impostor` /
+  `m_EnableAPV` 关掉，v1 的 `restoreVirtualGeometryInPlay` 反而会强行打开。
+- **MagicaCloth2 没有 GPU 路径**（纯 CPU/Burst），把它整体隔离并不能修任何 Metal 问题。
+
+### 改动
+
+- 新增 `MacMetalBufferGuard.cs`：只对"引擎条件绑定 + raster 侧真读"的 buffer 名挂
+  零填充兜底（默认 4096 元素），**引擎有真 buffer 时绝不覆盖**，引擎补绑后自动让出。
+  名单不含粒子/拖尾（`_MPA*` / `_MTR*` / `_DrawPositions`，那是 per-material 绑定）。
+- 新增 `MacQualityProfile.cs`：改走项目自带 `IGraphicQualitySetting.ApplyQualityLevel`，
+  按档位降参而不是关 feature；只在内存改，退出 Play 还原，永不写盘。
+  只丢弃红线允许的粒子类 feature（GPU Particle / ParticleCloud）。
+- 重写 `MacGPUSafeGuard.cs`：
+  - 删除黑名单、删除关全局 OcclusionCulling / HiZ、删除冻结 GPU instancing
+    `BoundsCheckCode`、删除改 BigWorld 分块剔除。
+  - 删除每帧反射扫程序集与 `Resources.FindObjectsOfTypeAll<GameObject>()`。
+  - MagicaCloth 默认保留，用官方 `SetSimulationFrequency` /
+    `SetMaxSimulationCountPerFrame` 削 CPU 尖峰；隔离改为 opt-in。
+  - 自适应渲染比例：只在连续慢帧后降 **一档**，有下限、有次数上限，
+    不再出现 v1 那种一个会话从 0.9 连降到 0.5。
+  - VG 投影修复 pass 只在项目真的启用 VG 时注入。
+  - Play 时写一份 `~/Library/Application Support/MacGPUSafeGuard/last_apply.txt` 对账。
+- `MacGPUConfig.cs` 重写为档位封顶 + 修复开关（不再是 feature 黑名单表）。
+- App：注入通道 1 更名 **Mac Render Adapt**，注入 5 个文件；版本 1.8.9 → 2.0.0。
+
+### 所有权与 P4 策略（本次明确）
+
+- **注入物归 App 自己的仓库**（`RyanJC0416/MacGPUSafeGuardOnUnity`）：`Resources/templates/` 是
+  这些 `.cs` 的唯一真源，工程里的 `Assets/scripts/Performance/*.cs` 只是 App 写出来的副本。
+- **App 对 P4 只做 checkout**（`p4 edit`），永不 `submit` / `add`：
+  - 新文件：直接写入，保持 untracked（不再自动 `p4 add`）
+  - 已有文件：先 `p4 files -e` 判定是否跟踪，跟踪才 `p4 edit` 再覆盖
+- **需要修改工程自有文件时（例如引擎包里的 `.hlsl`）**，不手工改，走新增的
+  **4. Project Patches** 通道：`Resources/patches/manifest.json` + 补丁载荷，
+  以 `// >>> MacGPUSafeGuard patch:<id> begin/end` 标记块注入，幂等、可回滚（Revert），
+  锚点缺失时报错而不是盲插。当前 manifest 为空（v2.0.0 没有改动工程自有文件）。
+
+### 红线对照
+
+| 红线 | 落法 |
+|------|------|
+| 渲染可丢 feature 但不能全降级 | 只丢 GPU Particle / ParticleCloud；SSGI 归零（屏幕空间光追类）；云/雾/海面/SSS/GTAO/接触阴影/平面反射/贴花全部保留，按档降参 |
+| 不能导致 Metal 崩溃 | 兜底 buffer 只在引擎没绑时生效 + 零填充 + 按结构体 stride；不覆盖真 buffer；VSync/帧率限制避免 GPU 超时 |
+| 性能尽量优化 | 去掉每帧反射与全场景扫描；云/雾/景深/AO 降档；渲染比例单向上调封顶 0.85 |
+| 沿用 App 注入 | 沿用 GpuSafeGuard 三条 P4 通道，runtime 通道扩到 5 文件 |
+
 ## v1.8.9 - 2026-08-28 - Play HDR for character lighting and VFX
 
 ### 变更

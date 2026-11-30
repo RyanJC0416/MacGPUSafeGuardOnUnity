@@ -6,6 +6,7 @@ enum BusyKind: String, Hashable, Sendable {
     case injector, apply
     case sceneGuardInjector, sceneGuardApply
     case sceneGuardToolsInjector, sceneGuardToolsApply
+    case patches
 }
 
 @MainActor
@@ -33,9 +34,11 @@ final class AppState: ObservableObject {
     @Published var injectorTargets: [InjectorTarget] = UnityInjector.innerSafeSpecs
     @Published var sceneGuardTargets: [InjectorTarget] = UnityInjector.sceneGuardSpecs
     @Published var sceneGuardToolsTargets: [InjectorTarget] = UnityInjector.sceneGuardToolsSpecs
+    @Published var patchTargets: [PatchRow] = []
     @Published var lastApplyResults: [InjectorResult] = []
     @Published var lastSceneGuardApplyResults: [InjectorResult] = []
     @Published var lastSceneGuardToolsApplyResults: [InjectorResult] = []
+    @Published var lastPatchApplyResults: [InjectorResult] = []
     @Published var processList: String = ""
     @Published var updateStatus: UpdateStatus = .idle
     @Published var snapshotSizes: SnapshotSizes = SnapshotSizes()
@@ -90,6 +93,86 @@ final class AppState: ObservableObject {
 
     func makeInjector(channel: InjectorChannel = .innerSafe) -> UnityInjector {
         UnityInjector(channel: channel, unityProjectPath: unityProjectPath, p4: makeP4())
+    }
+
+
+    /// 补丁状态汇总（detached 任务里用；只做纯计算，不碰 UI 状态）。
+    private nonisolated static func collectPatchRows(_ inj: PatchInjector) -> [PatchRow] {
+        inj.loadSpecs().map { spec in
+            let text: String
+            switch inj.status(of: spec) {
+            case .applied: text = "applied"
+            case .notApplied: text = "not applied"
+            case .targetMissing: text = "target missing"
+            case .anchorMissing: text = "anchor missing (需更新补丁)"
+            case .payloadMissing: text = "payload missing"
+            }
+            return PatchRow(id: spec.id, target: spec.target, note: spec.note ?? "", statusText: text)
+        }
+    }
+
+    func makePatchInjector() -> PatchInjector? {
+        guard let base = Bundle.main.resourceURL else { return nil }
+        return PatchInjector(
+            unityProjectPath: unityProjectPath,
+            p4: makeP4(),
+            patchBundleURL: base.appendingPathComponent("patches", isDirectory: true)
+        )
+    }
+
+    /// 工程自有文件的补丁通道：只 checkout（p4 edit），永不 submit / add。
+    func refreshPatches() {
+        guard !busy.contains(.patches) else { return }
+        busy.insert(.patches)
+        guard let inj = makePatchInjector() else {
+            busy.remove(.patches)
+            patchTargets = []
+            return
+        }
+        Task.detached(priority: .userInitiated) {
+            let rows = AppState.collectPatchRows(inj)
+            await MainActor.run {
+                self.patchTargets = rows
+                self.busy.remove(.patches)
+            }
+        }
+    }
+
+    func applyPatches() {
+        guard !busy.contains(.patches) else { return }
+        busy.insert(.patches)
+        guard let inj = makePatchInjector() else {
+            busy.remove(.patches)
+            return
+        }
+        let cl = defaultChangelist
+        Task.detached(priority: .userInitiated) {
+            let out = inj.applyAll(changelist: cl)
+            let results = out.map { InjectorResult(basename: $0.id, action: $0.action, ok: $0.ok) }
+            let rows = AppState.collectPatchRows(inj)
+            await MainActor.run {
+                self.lastPatchApplyResults = results
+                self.patchTargets = rows
+                self.busy.remove(.patches)
+            }
+        }
+    }
+
+    func revertPatches() {
+        guard !busy.contains(.patches) else { return }
+        busy.insert(.patches)
+        guard let inj = makePatchInjector() else {
+            busy.remove(.patches)
+            return
+        }
+        Task.detached(priority: .userInitiated) {
+            let out = inj.revertAll()
+            let results = out.map { InjectorResult(basename: $0.id, action: $0.action, ok: $0.ok) }
+            await MainActor.run {
+                self.lastPatchApplyResults = results
+                self.busy.remove(.patches)
+            }
+        }
     }
 
     func activateWatchdog() {

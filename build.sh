@@ -23,6 +23,7 @@ while IFS= read -r -d '' f; do
 done < <(find Sources -name '*.swift' -print0)
 
 swiftc -O -target arm64-apple-macos15 -parse-as-library \
+  -Xfrontend -disable-sandbox \
   -framework SwiftUI -framework AppKit -framework Foundation \
   -o "$APP/Contents/MacOS/$NAME" "${SWIFT_SOURCES[@]}"
 
@@ -35,6 +36,12 @@ chmod +x "$APP/Contents/Resources/kill-unity.sh"
 if [ -d "Resources/templates" ]; then
   mkdir -p "$APP/Contents/Resources/templates"
   cp -R Resources/templates/* "$APP/Contents/Resources/templates/"
+fi
+
+# Project patches (marker-based edits to project-owned files; checkout only)
+if [ -d "Resources/patches" ]; then
+  mkdir -p "$APP/Contents/Resources/patches"
+  cp -R Resources/patches/* "$APP/Contents/Resources/patches/"
 fi
 
 # SceneGuard core + diagnostics (separate apply channels — preserve Assets/ tree)
@@ -57,7 +64,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>CFBundleDisplayName</key><string>GpuSafeGuard</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>1.8.9</string>
+    <key>CFBundleShortVersionString</key><string>2.0.0</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>

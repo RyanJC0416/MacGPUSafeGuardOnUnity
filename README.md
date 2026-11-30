@@ -23,9 +23,11 @@ macOS 上的 Unity Editor 稳定性工具集：**PlayMode GPU 保护**、**Scene
 
 | 文件 | 作用 |
 |------|------|
-| `MacGPUSafeGuard.cs` | PlayMode GPU 降级、心跳、MagicaCloth 隔离、RendererFeature 黑名单、Game 窗口 VG 裁剪修复等 |
-| `MacGPUConfig.cs` | 可配置 ScriptableObject |
-| `MacVgGpuVpFixFeature.cs` | Metal Play 下 Game 相机 Virtual Geometry 改用 GPU 投影裁剪，修复 URP 更新后转镜头闪物件 |
+| `MacGPUSafeGuard.cs` | 入口：画质封顶、Metal buffer 兜底、VG 修复注入、帧率/VSync、自适应（单次降档） |
+| `MacGPUConfig.cs` | 配置：Mac 画质档位上限 + 修复开关（不再是 feature 黑名单） |
+| `MacMetalBufferGuard.cs` | Metal 丢 draw 根因修复：只在引擎没绑时挂零填充兜底，绝不覆盖真 buffer |
+| `MacQualityProfile.cs` | 画质走项目 `IGraphicQualitySetting.ApplyQualityLevel`，按档降参不关 feature |
+| `MacVgGpuVpFixFeature.cs` | 项目启用 VG 时注入：Game 相机用 GPU 投影重裁，修转镜头闪物件 |
 
 > 不再修改 `SetURPSettings.cs`；URP 切换维持项目 depot 原版。
 

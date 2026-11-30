@@ -1,0 +1,394 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Rendering;
+using EcoEngine.Rendering.Universal;
+using UnityEngine.Rendering.Universal;
+
+namespace Performance.MacGPU
+{
+    /// <summary>
+    /// Mac 画质"封顶"：走项目自带的 GraphicQualitySettings 系统按档位降参，而不是整段关 feature。
+    ///
+    /// 为什么封顶而不是接管：
+    ///   项目里每个重型 RendererFeature 都实现了 IGraphicQualitySetting.ApplyQualityLevel(int)
+    ///   （SSGI / SSR / GTAO / 体积云 / 雾 / 接触阴影 / TAA / 景深），档位参数在
+    ///   Assets/Settings/GraphicQuality/*.asset。玩家的 GraphicsSettingsController 会随时调它；
+    ///   Mac 只保证"不超过 Mac 上限"，玩家选更低档时依然按更低档跑。
+    ///
+    /// 为什么不做 v1 的黑名单 SetActive(false)：
+    ///   v1 把 SSGI/SSR/体积云/体积光/海面/雾/天空 十几个 feature 全关，画面掉一个世代；
+    ///   而且 v1 的 AutoDisableHeavyRendererFeatures 会把 m_Active=0 写进 urp_renderer.asset，
+    ///   一旦有人 Save Project 就永久落盘（8 月"世界几何全没"事故的来源）。
+    ///   本类只在内存里改档位，退出 Play 时还原。
+    ///
+    /// 注意：引擎这些 feature 基类都是 abstract，GetRendererFeature&lt;T&gt; 用 IsSubclassOf 匹配，
+    ///       所以泛型参数传基类即可拿到第一个具体实现。
+    /// </summary>
+    public static class MacQualityProfile
+    {
+        private sealed class Ceiling
+        {
+            public string Name;
+            public int Limit;
+            public Func<int, bool> Apply;   // 返回是否写成功
+            public int Original = -1;
+            public int LastApplied = int.MinValue;
+        }
+        private static readonly List<Ceiling> s_ceilings = new List<Ceiling>(8);
+        private static readonly HashSet<string> s_loggedOnce = new HashSet<string>();
+        private static readonly List<string> s_report = new List<string>(16);
+        private static readonly List<string> s_dropped = new List<string>(4);
+        private static readonly HashSet<int> s_camerasDone = new HashSet<int>();
+
+        private static bool s_initialized;
+        private static float s_lastMaintain = -999f;
+
+        public static IReadOnlyList<string> Report => s_report;
+        public static IReadOnlyList<string> Dropped => s_dropped;
+
+        // ── 入口 ─────────────────────────────────────────────────────────────
+
+        public static void Apply(MacGPUConfig cfg)
+        {
+            if (cfg == null || !cfg.enableRenderingAdaptation)
+                return;
+
+            if (!s_initialized)
+                BuildTable(cfg);
+
+            ApplyCeilings(cfg);
+            ApplyUrpAsset(cfg);
+            ApplyFramePacing(cfg);
+            ApplyCameraSettings(cfg);
+        }
+
+        /// <summary>
+        /// 帧内轻量维护：玩家设置 / 热更脚本可能把档位改回去，发现漂移才重写，
+        /// 避免每帧触发 ApplyQualityLevel 内部的 Create()（会重建 RT）。
+        /// </summary>
+        public static void Maintain(MacGPUConfig cfg, float now)
+        {
+            if (!s_initialized || cfg == null || !cfg.enableRenderingAdaptation)
+                return;
+            // 相机是运行时建的，必须每帧兜（写同一个值和"已相同"判断都是无开销的）
+            ApplyCameraSettings(cfg);
+
+            if (now - s_lastMaintain < 2f)
+                return;
+            s_lastMaintain = now;
+
+            ApplyCeilings(cfg);
+        }
+
+        /// <summary>退出 Play 时把抓到的原档位写回去，避免污染编辑器里资产的内存态。</summary>
+        public static void Restore()
+        {
+            for (int i = 0; i < s_ceilings.Count; i++)
+            {
+                var c = s_ceilings[i];
+                if (c.Original < 0)
+                    continue;
+                try { c.Apply(c.Original); } catch { }
+            }
+            s_ceilings.Clear();
+            s_camerasDone.Clear();
+            s_report.Clear();
+            s_dropped.Clear();
+            s_initialized = false;
+        }
+
+        // ── 建表 ─────────────────────────────────────────────────────────────
+
+        private static void BuildTable(MacGPUConfig cfg)
+        {
+            AddCeiling("GI(SSGI)", cfg.maxGIQuality, typeof(ScreenSpaceGlobalIlluminationRendererFeature));
+            AddCeiling("Reflection(SSR)", cfg.maxReflectionQuality, typeof(ScreenSpaceReflectionRendererFeature));
+            AddCeiling("VolumetricClouds", cfg.maxCloudQuality, typeof(VolumetricCloudsSystemRenderFeature));
+            AddCeiling("DepthOfField", cfg.maxPostProcessingQuality, typeof(HighQualityDepthOfFieldRendererFeature));
+            AddCeiling("GTAO", cfg.maxAmbientOcclusionQuality, typeof(GTAORendererFeature));
+            AddCeiling("Fog(Environments)", cfg.maxFogQuality, typeof(EnvironmentsRendererFeature));
+            AddCeiling("TAA", cfg.maxAntiAliasingQuality, typeof(TemporalAntialiasingRendererFeature));
+            AddCeiling("ContactShadows", cfg.maxShadowQuality, typeof(ContactShadowsRenderFeature));
+
+            // 红线允许放弃的部分：只丢粒子类 feature（GPU 粒子 / 粒子云）。
+            // 它们既是 compute 重载，又是 Metal 上 per-material StructuredBuffer 最容易漏绑的一类
+            // （_MPA* / _DrawMatrixRows* / _DrawPositions）。
+            DropFeature("GPU Particle", cfg);
+            DropFeature("ParticleCloud", cfg);
+
+            s_initialized = true;
+        }
+
+        private static void AddCeiling(string name, int limit, Type baseType)
+        {
+            s_ceilings.Add(new Ceiling
+            {
+                Name = name,
+                Limit = Mathf.Clamp(limit, 0, 4),
+                Apply = q => ApplyQualityToFirstFeatureOfType(baseType, name, q),
+            });
+        }
+
+        // ── 档位写入 ─────────────────────────────────────────────────────────
+
+        private static void ApplyCeilings(MacGPUConfig cfg)
+        {
+            for (int i = 0; i < s_ceilings.Count; i++)
+            {
+                var c = s_ceilings[i];
+                if (!c.Apply(c.Limit))
+                    continue;
+                if (c.LastApplied != c.Limit)
+                {
+                    c.LastApplied = c.Limit;
+                    if (cfg.verboseLog)
+                        Log($"{c.Name} 档位封顶 -> {c.Limit}");
+                    s_report.Add($"{c.Name}={c.Limit}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// 找第一个该基类的具体实现。
+        /// 引擎的 UniversalRenderPipeline.GetRendererFeature&lt;T&gt; 是公开泛型（内部用 IsSubclassOf 匹配），
+        /// 这里用反射调它，避免为每种基类写一份泛型样板。
+        /// </summary>
+        private static ScriptableRendererFeature FindFeatureByBaseType(Type baseType)
+        {
+            try
+            {
+                if (s_getFeatureMethod == null)
+                {
+                    foreach (var m in typeof(UniversalRenderPipeline).GetMethods(
+                                 System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
+                    {
+                        if (m.Name == "GetRendererFeature" && m.IsGenericMethodDefinition)
+                        {
+                            s_getFeatureMethod = m;
+                            break;
+                        }
+                    }
+                    if (s_getFeatureMethod == null)
+                        return null;
+                }
+                var generic = s_getFeatureMethod.MakeGenericMethod(baseType);
+                return generic.Invoke(null, null) as ScriptableRendererFeature;
+            }
+            catch (Exception e)
+            {
+                LogOnce($"GetRendererFeature<{baseType.Name}> 失败：{e.Message}");
+                return null;
+            }
+        }
+
+        private static System.Reflection.MethodInfo s_getFeatureMethod;
+
+        private static bool ApplyQualityToFirstFeatureOfType(Type baseType, string name, int quality)
+        {
+            var feature = FindFeatureByBaseType(baseType);
+            if (feature == null)
+                return false;
+            return ApplyQuality(feature, quality);
+        }
+
+        private static bool ApplyQuality(ScriptableRendererFeature feature, int quality)
+        {
+            try
+            {
+                // 引擎统一接口 IGraphicQualitySetting.ApplyQualityLevel(int)，走接口避免反射查方法名
+                if (feature is EcoEngine.Rendering.Universal.IGraphicQualitySetting q)
+                {
+                    q.ApplyQualityLevel(quality);
+                    return true;
+                }
+
+                var method = feature.GetType().GetMethod("ApplyQualityLevel",
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                if (method == null)
+                    return false;
+                var ps = method.GetParameters();
+                if (ps.Length != 1 || ps[0].ParameterType != typeof(int))
+                    return false;
+                method.Invoke(feature, new object[] { quality });
+                return true;
+            }
+            catch (Exception e)
+            {
+                LogOnce($"{feature.GetType().Name}.ApplyQualityLevel({quality}) 失败：{e.Message}");
+                return false;
+            }
+        }
+
+        // ── URP Asset ────────────────────────────────────────────────────────
+
+        private static void ApplyUrpAsset(MacGPUConfig cfg)
+        {
+            var asset = UniversalRenderPipeline.asset;
+            if (asset == null)
+                return;
+
+            try
+            {
+                float scale = Mathf.Clamp(cfg.renderScale, 0.5f, 1f);
+                if (!Mathf.Approximately(asset.renderScale, scale))
+                {
+                    float old = asset.renderScale;
+                    asset.renderScale = scale;
+                    if (cfg.verboseLog)
+                        Log($"RenderScale {old:F2} -> {scale:F2}（上采样走项目 FSR 滤波）");
+                    s_report.Add($"RenderScale={scale:F2}");
+                }
+            }
+            catch (Exception e) { LogOnce($"RenderScale 写入失败：{e.Message}"); }
+
+            try
+            {
+                // 每对象阴影分辨率跟阴影档位走（v1 也动过这个字段，走的是同一套 API）
+                int[] presets = { 0, 128, 256, 256, 256 };
+                int res = presets[Mathf.Clamp(cfg.maxShadowQuality, 0, 4)];
+                if (asset.perObjectShadowResolution != res)
+                    asset.perObjectShadowResolution = res;
+            }
+            catch (Exception e) { LogOnce($"perObjectShadowResolution 写入失败：{e.Message}"); }
+        }
+
+        // ── 相机 ─────────────────────────────────────────────────────────────
+
+        private static void ApplyCameraSettings(MacGPUConfig cfg)
+        {
+            var cameras = Camera.allCameras;
+            for (int i = 0; i < cameras.Length; i++)
+            {
+                var cam = cameras[i];
+                if (cam == null)
+                    continue;
+                var type = cam.cameraType;
+                if (type != CameraType.Game && type != CameraType.VR)
+                    continue;
+
+                if (cam.allowHDR != cfg.allowHDR)
+                    cam.allowHDR = cfg.allowHDR;
+                if (cam.allowMSAA != cfg.allowMSAA)
+                    cam.allowMSAA = cfg.allowMSAA;
+
+                if (s_camerasDone.Add(cam.GetInstanceID()) && cfg.verboseLog)
+                    Log($"相机 {cam.name}: HDR={cfg.allowHDR} MSAA={cfg.allowMSAA}");
+            }
+        }
+
+        // ── 帧率 / VSync ─────────────────────────────────────────────────────
+
+        private static void ApplyFramePacing(MacGPUConfig cfg)
+        {
+            try
+            {
+                int target = cfg.targetFrameRate;
+                int refresh = 0;
+                try { refresh = Mathf.RoundToInt((float)Screen.currentResolution.refreshRateRatio.value); }
+                catch { refresh = Screen.currentResolution.refreshRate; }
+
+                if (!cfg.enableVSync)
+                {
+                    QualitySettings.vSyncCount = 0;
+                }
+                else if (target > 0 && refresh > 0 && target * 2 == refresh)
+                {
+                    // 120Hz 屏 + 60fps 目标：Metal 支持半刷新率 VSync（vSyncCount=2），
+                    // 这比关 VSync 开限帧更稳（不会出现撕裂，也不会让 GPU 跑满到超时）
+                    QualitySettings.vSyncCount = 2;
+                }
+                else
+                {
+                    QualitySettings.vSyncCount = 1;
+                }
+
+                if (target > 0 && Application.targetFrameRate != target)
+                    Application.targetFrameRate = target;
+
+                s_report.Add($"VSync={QualitySettings.vSyncCount} target={target}");
+            }
+            catch (Exception e) { LogOnce($"帧率/VSync 设置异常：{e.Message}"); }
+        }
+
+        // ── 丢弃（红线允许的 feature）────────────────────────────────────────
+
+        /// <summary>
+        /// URP Asset 的 m_RendererDataList 是 internal 字段（跨程序集不可见），只能反射取。
+        /// 拿到 List&lt;ScriptableRendererFeature&gt; 后其余都是公开 API。
+        /// </summary>
+        private static IList<ScriptableRendererFeature> GetAllRendererFeatures()
+        {
+            var asset = UniversalRenderPipeline.asset;
+            if (asset == null)
+                return null;
+
+            if (s_dataListField == null)
+            {
+                s_dataListField = typeof(UniversalRenderPipelineAsset).GetField("m_RendererDataList",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance
+                    | System.Reflection.BindingFlags.Public);
+                if (s_dataListField == null)
+                    return null;
+            }
+
+            var list = s_dataListField.GetValue(asset) as ScriptableRendererData[];
+            if (list == null)
+                return null;
+
+            var all = new List<ScriptableRendererFeature>(48);
+            for (int i = 0; i < list.Length; i++)
+            {
+                var data = list[i];
+                if (data == null)
+                    continue;
+                var features = data.rendererFeatures;
+                if (features == null)
+                    continue;
+                all.AddRange(features);
+            }
+            return all;
+        }
+
+        private static System.Reflection.FieldInfo s_dataListField;
+
+        private static void DropFeature(string match, MacGPUConfig cfg)
+        {
+            try
+            {
+                var all = GetAllRendererFeatures();
+                if (all == null)
+                    return;
+                for (int i = 0; i < all.Count; i++)
+                {
+                    var f = all[i];
+                    if (f == null || !f.isActive)
+                        continue;
+                    string t = f.GetType().Name;
+                    string n = f.name ?? string.Empty;
+                    if (t.IndexOf(match, StringComparison.OrdinalIgnoreCase) < 0
+                        && n.IndexOf(match, StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+                    f.SetActive(false);
+                    s_dropped.Add(n.Length > 0 ? $"{n} [{t}]" : t);
+                    if (cfg.verboseLog)
+                        Log($"丢弃 feature（红线允许）：{(n.Length > 0 ? n : t)} [{t}]");
+                }
+            }
+            catch (Exception e) { LogOnce($"丢弃 {match} 失败：{e.Message}"); }
+        }
+
+        // ── 日志 ─────────────────────────────────────────────────────────────
+
+        private static void LogOnce(string msg)
+        {
+            if (s_loggedOnce.Add(msg))
+                Debug.LogWarning($"[MacGPUSafeGuard][Quality] {msg}");
+        }
+
+        private static void Log(string msg)
+        {
+            Debug.Log($"[MacGPUSafeGuard][Quality] {msg}");
+        }
+    }
+}

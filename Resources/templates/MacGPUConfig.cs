@@ -3,152 +3,138 @@ using UnityEngine;
 namespace Performance.MacGPU
 {
     /// <summary>
-    /// Mac Metal GPU 安全配置
+    /// Mac（Metal）渲染适配配置 v2。
     ///
-    /// 使用方式:
-    ///   1. 在 Project 窗口右键 → Create → Performance → Mac GPU Config 创建配置 Asset
-    ///   2. 将该 Asset 挂载到 MacGPUSafeGuard 组件的 config 字段
-    ///   3. 参数可通过 Unity Inspector 编辑，无需改代码
+    /// 与 v1 的区别：v1 是"黑名单降级表"，把 SSGI/SSR/体积云/体积光/海面/雾 等
+    /// 十几个 RendererFeature 一律 SetActive(false)，等于把画面整套砍掉。
+    /// v2 改成两条腿：
+    ///   1. 画质档位（quality level）—— 走项目自带的 GraphicQualitySettings 系统，
+    ///      每个 feature 按档位降参（半分辨率、采样步数、级联层数），不整段关闭。
+    ///   2. 根因修复（Metal fix）—— 只处理真正会让 Metal 丢 draw / 崩的东西，
+    ///      见 MacMetalBufferGuard / MacGPUSafeGuard 的各个 Fix*。
+    ///
+    /// 创建：Project 右键 → Create → Performance → Mac GPU Config
+    /// 挂到 MacGPUSafeGuard 的 config 字段；留空则用内置默认值（不落盘）。
     /// </summary>
     [CreateAssetMenu(fileName = "MacGPUConfig", menuName = "Performance/Mac GPU Config")]
     public class MacGPUConfig : ScriptableObject
     {
-        [Header("VSync 控制")]
-        [Tooltip("Mac 平台是否启用 VSync。启用后帧率限制在显示器刷新率，防止 GPU 跑满导致超时崩溃。")]
+        [Header("启停")]
+        [Tooltip("总开关。关闭后本组件除心跳外不干预任何渲染设置。")]
+        public bool enableRenderingAdaptation = true;
+
+        [Tooltip("仅当显存/驱动为 Metal 时生效。Windows/Linux 与 DX 路径完全不动。")]
+        public bool enableOnlyOnMetal = true;
+
+        [Header("画质封顶（0 = 该项目档位的最小值，按项目枚举填）")]
+        [Tooltip("GI（SSGI）：0=关，1=低，2=中，3=高。Mac 默认 0 —— 屏幕空间光追类，按红线可以丢。")]
+        [Range(0, 3)] public int maxGIQuality = 0;
+
+        [Tooltip("反射：0=低，1=中，2=高，3=极高。Mac 默认 2（高）——\n"
+                 + "注意项目的 SSR 档位表里 0/1 是 enableSSR=0（水面屏幕空间反射会被关掉），\n"
+                 + "只有 >=2 才保留 SSR。按\"别全降级\"的红线，默认给 2：SSR 半分辨率 32 步 + 平面反射 0.33/4 层。")]
+        [Range(0, 3)] public int maxReflectionQuality = 2;
+
+        [Tooltip("体积云：0=低，1=中，2=高，3=极高。Mac 默认 0 —— 步数最低，云还在，不是关掉。")]
+        [Range(0, 3)] public int maxCloudQuality = 0;
+
+        [Tooltip("后处理（景深）：0=关，1=低，2=中，3=高，4=极高。Mac 默认 1 —— 1/4 分辨率。")]
+        [Range(0, 4)] public int maxPostProcessingQuality = 1;
+
+        [Tooltip("阴影：0=关，1=低，2=中，3=高，4=极高。Mac 默认 2 —— 只降附加光阴影档位与接触阴影采样。")]
+        [Range(0, 4)] public int maxShadowQuality = 2;
+
+        [Tooltip("环境光遮蔽（GTAO）：0=关，1=低，2=中，3=高。Mac 默认 1。")]
+        [Range(0, 3)] public int maxAmbientOcclusionQuality = 1;
+
+        [Tooltip("雾（高度雾/体积雾）：0=关，1=低，2=中，3=高。Mac 默认 1 —— 雾保留（低档），不再整体消失。")]
+        [Range(0, 3)] public int maxFogQuality = 1;
+
+        [Tooltip("抗锯齿（TAA 质量档）：0=低，1=中，2=高，3=极高。Mac 默认 2。TAA 同时承担时域降噪，关掉会让 SSGI/云/雾出噪点。")]
+        [Range(0, 3)] public int maxAntiAliasingQuality = 2;
+
+        [Header("分辨率与帧率")]
+        [Tooltip("渲染比例上限。1.0 = 不缩放。低于 1 走项目 URP Asset 的上采样滤波器（FSR）。")]
+        [Range(0.5f, 1.0f)] public float renderScale = 0.85f;
+
+        [Tooltip("目标帧率。0 = 不限制（跟随 VSync）。MacBook Pro 内建屏 VSync=1 时是 120Hz，若要 60fps 目标且屏幕支持半刷新率 VSync，会自动用 VSync=2。")]
+        public int targetFrameRate = 60;
+
+        [Tooltip("垂直同步。防止无上限跑满 GPU 导致 Metal 命令缓冲超时（这是最常见的\"崩溃\"形态）。")]
         public bool enableVSync = true;
 
-        [Header("渲染比例")]
-        [Tooltip("渲染分辨率缩放 (0.1~1.0)。默认改为 0.90，优先保住稳定性的同时尽量恢复清晰度。")]
-        [Range(0.5f, 1.0f)]
-        public float renderScale = 0.9f;
-
-        [Header("阴影优化")]
-        [Tooltip("主光源阴影贴图分辨率。原值 4096 对 Metal 负担过大。")]
-        public int mainLightShadowResolution = 2048;
-
-        [Tooltip("阴影最大距离（米）。默认回调到 220，在稳定性与远处阴影完整度之间取平衡。")]
-        [Range(30f, 300f)]
-        public float shadowDistance = 220f;
-
-        [Tooltip("级联阴影数量。默认回调到 3，尽量恢复层次感，同时避免回到最重的 4 级联。")]
-        [Range(1, 4)]
-        public int shadowCascadeCount = 3;
-
-        [Tooltip("软阴影质量 (0=禁用, 1=PCF软, 2=高质量, 3=最高)。默认回调到 2。")]
-        [Range(0, 3)]
-        public int softShadowQuality = 2;
-
-        [Tooltip("附加光阴影贴图分辨率。")]
-        public int additionalLightsShadowResolution = 1024;
-
-        [Header("Opaque Texture")]
-        [Tooltip("不透明纹理下采样率 (1=无下采样, 2=半分辨率, 4=1/4分辨率)。\n" +
-                 "默认恢复到 1，先尽量保住依赖 _CameraOpaqueTexture 的屏幕效果质量。")]
-        public int opaqueDownsampling = 1;
-
-        [Header("SRP Batcher")]
-        [Tooltip("是否启用 SRP Batcher。启用前必须在 Editor 中测试紫色材质问题！\n" +
-                 "自定义 Shader 可能不兼容 SRP Batcher 的常量缓冲区规则。")]
-        public bool enableSRPBatcher = false; // 默认关闭，需手动确认后开启
-
-        [Header("相机抗锯齿 (Camera Anti-Aliasing)")]
-        [Tooltip("Mac 平台抗锯齿模式。0=None, 1=FXAA, 2=SMAA, 3=TAA。\n" +
-                 "TAA 在 Metal 上开销极大（约 15-25% GPU），默认禁用。FXAA 是轻量替代方案。")]
-        [Range(0, 3)]
-        public int antiAliasingMode = 0;
-
-        [Tooltip("TAA 质量 (0=Low, 1=Medium, 2=High)。仅 antiAliasingMode=3 时生效。\n" +
-                 "Mac 推荐 Low，减少抖动采样和锐化开销。")]
-        [Range(0, 2)]
-        public int taaQuality = 0;
-
-        [Header("MSAA / HDR")]
-        [Tooltip("Mac 平台是否启用 MSAA。TAA + MSAA 同时开启在 Metal 上有驱动兼容性问题，\n" +
-                 "且会大幅增加帧缓冲内存。默认关闭。")]
-        public bool allowMSAA = false;
-
-        [Tooltip("Mac 平台是否启用 HDR。游戏角色打光和半透特效按 HDR+tonemap 制作。\n" +
-                 "LDR 下 Lit 角色会变剪影、加法特效会裁成白片。Metal 带宽更高，若 GPU 超时再改回 false。")]
+        [Tooltip("HDR。游戏角色打光与加法半透特效按 HDR+tonemap 制作，关掉会变剪影/白片。保持开启。")]
         public bool allowHDR = true;
 
-        [Tooltip("allowHDR=false 且环境光接近纯黑时，补一档 LDR 环境光。\n" +
-                 "Mac 关掉了 RealTimeSkyGI / HDR 自动曝光后，主光 0.4 + 黑环境光会把场景压黑。")]
-        public bool fillBlackAmbientWhenHdrDisabled = true;
+        [Tooltip("MSAA。与 TAA 叠加在 Metal 上收益很低且翻倍带宽，默认关。")]
+        public bool allowMSAA = false;
 
-        [Tooltip("allowHDR=false 时关掉 LensFlare（镜头光晕鬼影）。\n" +
-                 "不关 Bloom、不压主光/环境光；LDR 下光晕会画成天上那几个死白圆斑。")]
-        public bool muteLensFlareWhenHdrDisabled = true;
+        [Header("Metal 丢 draw 修复（StructuredBuffer 兜底）")]
+        [Tooltip("Metal 的已验证行为：shader 声明了 StructuredBuffer，但该槽位没有绑定 buffer，"
+                 + "Metal 会把整段 draw 丢掉（DX11 会照画）。EcoEngine 只在\"有数据\"时才 SetGlobalBuffer，"
+                 + "空场景（无反射探针）时 g_VoxelProbeBuffer 永不绑定 → 所有 TC 光照 shader 的 draw 被丢弃。"
+                 + "开启后对这些\"引擎条件绑定\"的名字挂零填充兜底 buffer。")]
+        public bool enableMetalBufferFallback = true;
 
-        [Tooltip("allowHDR=false 时，只把 TCRender/Base 加法场景片改成 SrcAlpha+One。\n" +
-                 "HDR 开启时不要用。改混合未能修复发白，默认关闭。")]
-        public bool clampLiuguangVfxWhenHdrDisabled = false;
-
-        [Header("监控与保护")]
-        [Tooltip("启用 GPU 帧时间监控。当连续 N 帧超过阈值时自动降低画质。")]
-        public bool enableFrameTimeMonitor = true;
-
-        [Tooltip("单帧耗时警戒线（毫秒）。超过此值计入危险帧计数。")]
-        public float frameTimeWarningThresholdMs = 33.3f; // ~30fps
-
-        [Tooltip("触发自动降级的连续危险帧数。")]
-        [Range(3, 30)]
-        public int consecutiveDangerFramesToTrigger = 10;
-
-        [Tooltip("触发自动降级后的冷却时间（秒），避免频繁切换。")]
-        public float autoReduceCooldownSeconds = 30f;
-
-        [Header("Play 模式重型 RendererFeature 屏蔽 (实验性)")]
-        [Tooltip("是否在 Play 运行时按下面名单关闭匹配的 RendererFeature。" +
-                 "本次测试版本默认开启；验证后若需保留为 opt-in，可改回 false。")]
-        public bool disableHeavyRendererFeaturesInPlay = true;
-
-        [Tooltip("要屏蔽的 RendererFeature 名称子串（不区分大小写，部分匹配）。" +
-                 "Unity 迭代后新增/重命名 feature 时在此维护。")]
-        public string[] heavyRendererFeaturePatterns = new string[]
+        [Tooltip("兜底 buffer 名单。只在引擎自己没绑时生效；引擎绑了真 buffer 时绝不会覆盖（v1 的 dummy 覆盖导致了崩溃级花屏，这里按根因避免）。"
+                 + "故意不含粒子/拖尾（_MPA*/_MTR*/_DrawPositions 等）：那是 per-material 绑定，全局兜底会变成错误数据。")]
+        public string[] metalFallbackBuffers = new string[]
         {
-            "[TA]Volumetric Lighting",
-            "[TA]ScreenSpaceReflection",
-            "[TA]ScreenSpaceGlobalIllumination",
-            "GTAO",
-            "[TA]Cloud Shadow",
-            "[Engine]Ocean",
-            "EcoEngine.Rendering.CodeBridge.FurRendererFeature",
-            "HeightMapFogFeature",
-            "[TA]SeparableSSS",
-            "EcoEngine.Rendering.CodeBridge.HighQualityDepthOfFieldRendererFeature",
-            "EcoEngine.Rendering.CodeBridge.ContactShadowsRenderFeature",
-            "[TA]RealTimeSkyGI",
-            "EcoEngine.Rendering.CodeBridge.NepheleSkyRendererFeature",
-            "[TA]DebugScreenHSV",
-            "[Engine]Screenshot Effect",
-            "EcoEngine.Rendering.CodeBridge.CloudShadowRendererFeature",
-            "EcoEngine.Rendering.CodeBridge.ParticleCloudRendererFeature",
-            "GlobalVolumeCloud",
-            "VolumetricClouds",
-            "HorizonBasedAmbientOcclusion",
-            "SubsurfaceScattering",
-            "角色高精度阴影",
-            "FastFourierTransform",
+            "g_VoxelProbeBuffer",
+            "_GrassWorldMatrix",
+            "_GrassRenderingIds",
+            "_GrassBladeStateMain",
+            "_GrassBladeStateMainPrev",
+            "GlobalDrawIndexMatrixBuffer",
+            "GlobalInstanceDataBuffer",
+            "GlobalGroupDataBuffer",
+            "GlobalVisibleInstanceDataBufferSRV",
         };
 
-        [Header("BigWorld 相机视锥体分块剔除 (实验性)")]
-        [Tooltip("是否在 Play 运行时关闭 EcoEngine.BigWorld.Scene.m_bCheckBlockByCamera。" +
-                 "关闭后大世界分块加载只以玩家位置为中心，不再随相机转动而加载/卸载分块，" +
-                 "用于验证镜头转动时物件闪烁是否由视锥体分块剔除引起。")]
-        public bool disableBigWorldCameraBlockCulling = true;
+        [Tooltip("兜底 buffer 的零填充元素数（乘各自 stride）。越大越安全、越费内存。\n"
+                 + "草叶状态元素 64B，4096 个约 256KB；全部名字合计约 1MB。")]
+        [Range(256, 16384)] public int metalFallbackElementCount = 4096;
 
-        [Tooltip("强制修改 EntityManager.m_CameraExtendedRange 的额外范围。" +
-                 "0 表示不修改；正值会扩大相机视锥体剔除的包围范围。")]
-        public float bigWorldCameraExtendedRange = 0f;
+        [Header("Metal 专项修复")]
+        [Tooltip("Virtual Geometry 的可见性剔除在 Metal 上用 CPU 投影，转镜头会闪/丢；"
+                 + "仅当项目实际启用了 [Engine] Virtual Geometry 时才注入修复 pass。项目已关闭 VG 时不注入。")]
+        public bool enableVirtualGeometryGpuProjectionFix = true;
 
-        [Header("Play 模式 Game 窗口 VG / Scene 相机 (实验性)")]
-        [Tooltip("Play 时关掉 SceneView 相机。Virtual Geometry 的可见性缓冲是全局的，" +
-                 "Scene 相机和 Game 相机抢同一份 GPU cull 结果会导致 Game 窗口随镜头转动闪烁。" +
-                 "Scene 窗口本轮先不管。")]
-        public bool disableSceneViewCamerasInPlay = true;
+        [Tooltip("MagicaCloth：v1 默认整段隔离（布料全不模拟）。v2 默认不隔离，只用 MagicaCloth 自带的"
+                 + "模拟频率/单帧最多次数限制来削 CPU 尖峰。真遇到布料相关硬崩再打开隔离。")]
+        public bool quarantineMagicaCloth = false;
 
-        [Tooltip("把上一轮误关的 Virtual Geometry / Impostor 等重新打开。" +
-                 "sm_stone_37c_m 这类物件走 VG，没有普通 MeshRenderer。")]
-        public bool restoreVirtualGeometryInPlay = true;
+        [Tooltip("MagicaCloth 全局模拟频率（Hz）。0 = 不改。低于项目设置可显著削主线程尖峰，布料外观变化很小。")]
+        public int magicaSimulationFrequency = 0;
+
+        [Tooltip("MagicaCloth 单帧最多模拟次数。0 = 不改。建议 2，掉帧时不会补跑多帧导致雪崩。")]
+        public int magicaMaxSimulationCountPerFrame = 0;
+
+        [Header("自适应（只在持续过载时动，不做 v1 的 0.9→0.5 连降）")]
+        [Tooltip("开启后：连续 N 帧超过阈值才把渲染比例下调一档，且只降一次，不在同一会话反复降。")]
+        public bool enableAdaptiveRenderScale = true;
+
+        [Tooltip("单帧耗时警戒线（毫秒）。60fps 目标下 20ms 即算过载。")]
+        public float frameTimeWarningThresholdMs = 20f;
+
+        [Tooltip("连续多少帧过载才降一档。")]
+        [Range(10, 240)] public int consecutiveDangerFramesToTrigger = 90;
+
+        [Tooltip("单次最多降多少（渲染比例）。降完不低于 renderScaleFloor。")]
+        [Range(0.05f, 0.3f)] public float adaptiveRenderScaleStep = 0.1f;
+
+        [Tooltip("自适应渲染比例下限。低于这个值画面糊得不值当，宁可掉帧。")]
+        [Range(0.4f, 1.0f)] public float renderScaleFloor = 0.6f;
+
+        [Tooltip("每次进程最多降几档。")]
+        [Range(0, 4)] public int maxAdaptiveSteps = 1;
+
+        [Header("诊断")]
+        [Tooltip("把每次实际生效的改动打到 Console。仅在排查时开；正式跑关掉以免刷屏。")]
+        public bool verboseLog = true;
+
+        [Tooltip("Play 时写一份一次性汇总（生效档位、被兜底的 buffer、丢掉的 feature）到 "
+                 + "~/Library/Application Support/MacGPUSafeGuard/last_apply.txt，方便事后对账。")]
+        public bool writeApplyReport = true;
     }
 }
