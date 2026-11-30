@@ -18,7 +18,10 @@
 3. **设置 → 渲染适配 → 注入到工程**。
    - 会写 5 个脚本 + 6 个 `.meta` 到 `Assets/scripts/Performance/`
    - 会自动在 P4 里找一个描述含「Mac 适配」的 pending CL，没有就新建一个，把这 11 个文件 **opened for add**
+   - 同时会给 4 个工程自有文件打**局部补丁**（Perforce 工具 macOS 兼容、DataUnion 多值属性、Cutscene 视频平台限制）
    - **只 checkout，永远不提交**。不要 submit 这个 CL——它的作用是让文件在 `p4 sync` / clean 时不被清掉
+   - CL 里的 15 个文件**全部能由 App 重建**。已实测：把 15 个文件全 revert、`sync -f` 回 depot 原样、
+     删掉注入文件之后，点一次注入就全部恢复，逐字节与原来一致。
 4. 打开 Unity（第一次会导入很久），进 Play。主窗口里建议把 **卡死监控** 打开。
 
 ## 它对工程做了什么 / 没做什么
