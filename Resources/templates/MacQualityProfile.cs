@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 using EcoEngine.Rendering.Universal;
-using UnityEngine.Rendering.Universal;
 
 namespace Performance.MacGPU
 {

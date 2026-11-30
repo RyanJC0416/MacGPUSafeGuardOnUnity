@@ -58,6 +58,17 @@ v1 的 PlayMode 保护靠一张 RendererFeature 黑名单：SSGI / SSR / 体积�
   以 `// >>> MacGPUSafeGuard patch:<id> begin/end` 标记块注入，幂等、可回滚（Revert），
   锚点缺失时报错而不是盲插。当前 manifest 为空（v2.0.0 没有改动工程自有文件）。
 
+### 编译期修正（本轮实测发现）
+
+- `MacQualityProfile.cs`：删掉 `using UnityEngine.Rendering.Universal;` ——
+  本项目的运行时 `Assembly-CSharp` 只引用 `EcoEngine.Runtime`，**不引用**
+  `Unity.RenderPipelines.Universal.Runtime`（只有 Editor 程序集才引用）。留着这行会让 Player 构建编不过。
+- `MacGPUSafeGuard.cs`：`using MagicaCloth2;` 移到 `#if UNITY_EDITOR` 外面 ——
+  MagicaClothV2 是 autoReferenced 运行时程序集，v1 把它关在 Editor 分支里，Player 构建会编不过。
+- 验证方式：分别按 **Editor（含 UnityEditor/Unity.RenderPipelines.Universal.Runtime 引用，定义 UNITY_EDITOR）**
+  与 **Player（不含上述引用）** 两种配置，对着工程真实的 `UnityEngine`、`EcoEngine.Runtime`、
+  `Unity.RenderPipelines.Core.Runtime`、`MagicaClothV2` 程序集编译，均 0 error。
+
 ### 红线对照
 
 | 红线 | 落法 |

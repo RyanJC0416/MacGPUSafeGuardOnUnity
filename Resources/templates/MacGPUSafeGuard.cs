@@ -9,8 +9,10 @@ using UnityEngine.Rendering;
 using EcoEngine.Rendering.Universal;
 using UnityEngine.SceneManagement;
 
-#if UNITY_EDITOR
+// MagicaClothV2 是 autoReferenced 的运行时程序集，Player 与 Editor 都可见，
+// 所以放在条件编译外面（v1 把它关在 UNITY_EDITOR 里，Player 构建会编不过）。
 using MagicaCloth2;
+#if UNITY_EDITOR
 using UnityEditor;
 #endif
 
