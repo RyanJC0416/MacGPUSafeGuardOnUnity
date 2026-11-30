@@ -213,8 +213,8 @@ struct SettingsWindow: View {
                         Divider()
 
                         injectorChannelSection(
-                            title: "1. Mac Render Adapt (runtime)",
-                            subtitle: "Runtime Metal adaptation: quality ceiling via project GraphicQuality, StructuredBuffer fallback (missing world geometry), VG projection fix, frame pacing. No asset writes.",
+                            title: "Mac Render Adapt (runtime)",
+                            subtitle: "Metal 运行时适配：画质档位封顶（走项目 GraphicQuality）、StructuredBuffer 兜底（修 Metal 丢 draw）、VG 投影修复、帧率/VSync。不写资产文件。",
                             targets: state.injectorTargets,
                             results: state.lastApplyResults,
                             applyLabel: "Apply Mac Render Adapt",
@@ -224,94 +224,6 @@ struct SettingsWindow: View {
                             disabledReason: applyInnerSafeDisabledReason(),
                             showBasenameOnly: true
                         )
-
-                        Divider()
-
-                        injectorChannelSection(
-                            title: "2. SceneGuard (SceneView fix)",
-                            subtitle: "Editor fallback renderer + shaders. Required for Mac SceneView.",
-                            targets: state.sceneGuardTargets,
-                            results: state.lastSceneGuardApplyResults,
-                            applyLabel: "Apply SceneGuard",
-                            onApply: { state.applySceneGuard() },
-                            onRecheck: { state.refreshSceneGuard() },
-                            canApply: canApplySceneGuard(),
-                            disabledReason: applySceneGuardDisabledReason(),
-                            showBasenameOnly: false
-                        )
-
-                        Divider()
-
-                        injectorChannelSection(
-                            title: "3. SceneGuard Tools (diagnostics)",
-                            subtitle: "Optional trace / disable-feature helpers. Separate apply channel.",
-                            targets: state.sceneGuardToolsTargets,
-                            results: state.lastSceneGuardToolsApplyResults,
-                            applyLabel: "Apply SceneGuard tools",
-                            onApply: { state.applySceneGuardTools() },
-                            onRecheck: { state.refreshSceneGuardTools() },
-                            canApply: canApplySceneGuardTools(),
-                            disabledReason: applySceneGuardToolsDisabledReason(),
-                            showBasenameOnly: false
-                        )
-
-                        Divider()
-
-                        // 4. 工程自有文件补丁：只 checkout（p4 edit），不 submit / add。
-                        Text("4. Project Patches (existing files)").font(.headline)
-                        Text("改工程自有文件（例如引擎包里的 .hlsl）时走这里：补丁以带标记的块注入，可重复执行、可回滚；P4 只做 checkout。")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-
-                        if state.patchTargets.isEmpty {
-                            Text("(patch manifest 为空 —— 当前版本不需要修改工程自有文件)")
-                                .font(.system(.caption, design: .monospaced))
-                                .foregroundColor(.secondary)
-                        } else {
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(state.patchTargets) { row in
-                                    HStack(spacing: 8) {
-                                        Image(systemName: row.statusText == "applied" ? "checkmark.circle.fill" : "circle")
-                                            .foregroundColor(row.statusText == "applied" ? .green : .secondary)
-                                            .frame(width: 18)
-                                        Text(row.id)
-                                            .font(.system(.body, design: .monospaced))
-                                            .lineLimit(1)
-                                        Spacer()
-                                        Text(row.statusText)
-                                            .font(.system(.caption, design: .monospaced))
-                                            .foregroundColor(.secondary)
-                                    }
-                                    if !row.target.isEmpty {
-                                        Text(row.target)
-                                            .font(.system(.caption2, design: .monospaced))
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                    }
-                                }
-                            }
-                        }
-
-                        HStack {
-                            Button("Apply Project Patches") { state.applyPatches() }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(state.busy.contains(.patches))
-                            Button("Revert Patches") { state.revertPatches() }
-                                .disabled(state.busy.contains(.patches))
-                            Button("Re-check") { state.refreshPatches() }
-                                .disabled(state.busy.contains(.patches))
-                        }
-
-                        if !state.lastPatchApplyResults.isEmpty {
-                            VStack(alignment: .leading, spacing: 2) {
-                                ForEach(state.lastPatchApplyResults) { r in
-                                    Text("\(r.ok ? "✓" : "✗") \(r.basename): \(r.action)")
-                                        .font(.system(.caption2, design: .monospaced))
-                                        .foregroundColor(r.ok ? .secondary : .red)
-                                }
-                            }
-                        }
 
                         Divider()
                     }
@@ -446,8 +358,6 @@ struct SettingsWindow: View {
         .onAppear {
             if state.p4Env.user.isEmpty { state.refreshP4() }
             state.refreshInjector()
-            state.refreshSceneGuard()
-            state.refreshSceneGuardTools()
             state.refreshSnapshotSizes()
             state.refreshUnityTmpSizes()
         }
@@ -605,8 +515,4 @@ struct SettingsWindow: View {
 
     private func canApplyInnerSafe() -> Bool { canApplyChannel(state.injectorTargets) }
     private func applyInnerSafeDisabledReason() -> String { applyChannelDisabledReason(state.injectorTargets) }
-    private func canApplySceneGuard() -> Bool { canApplyChannel(state.sceneGuardTargets) }
-    private func applySceneGuardDisabledReason() -> String { applyChannelDisabledReason(state.sceneGuardTargets) }
-    private func canApplySceneGuardTools() -> Bool { canApplyChannel(state.sceneGuardToolsTargets) }
-    private func applySceneGuardToolsDisabledReason() -> String { applyChannelDisabledReason(state.sceneGuardToolsTargets) }
 }

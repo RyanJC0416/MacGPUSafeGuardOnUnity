@@ -1,5 +1,37 @@
 # MacGPUSafeGuard Changelog
 
+## v2.1.0 - 2026-11-30 - 改名为 XYY_Mac_Helper；砍掉 SceneGuard 三条通道
+
+### 为什么砍
+
+`SceneGuard` 是 v1 时期针对"Mac SceneView 全白/全黑"的**绕行方案**：它在
+`endCameraRendering` 里接管 SceneView 的绘制（clear → 程序化天空 → lit overlay →
+DrawRenderers → Gizmos → Submit），本质是给编辑器画一层替代画面。
+`SceneGuard Tools` 是当时定位黑屏用的三个一次性脚本（管线 trace、Game vs Scene 对比、
+一键关掉所有 RendererFeature）。
+
+现在 v2 的修复路径完全在运行时（Metal buffer 兜底 + 画质档位 + 帧率），
+Scene 本身已经正常，这三条通道只剩风险（接管 SceneView 渲染、一次性诊断脚本误开）和维护成本。
+→ 全部删除，包括 `Resources/scene-guard*`、`Resources/patches`、`PatchInjector`。
+
+同样删掉 `Project Patches` 通道：它是为"必须改工程自有文件"准备的，但 v2 全程运行时修复，
+manifest 一直是空的，没有存在意义的空壳不如不要。
+
+### 改名
+
+- `GpuSafeGuard` → **`XYY_Mac_Helper`**（bundle: `local.tools.xyy-mac-helper`，
+  产物 `XYY_Mac_Helper.app`，窗口标题、菜单项、更新器 UA / 资产名一并改）
+- 数据目录 `~/Library/Application Support/MacGPUSafeGuard` → `.../XYY_Mac_Helper`，
+  首次以新名字启动会**整目录迁移**（watchdog 脚本、264MB 快照、更新缓存都跟着走）
+- UserDefaults `gsg.*` → `xyy.*`，且必须**跨 bundle 域**迁移
+  （改名后新域里读不到老域的 key，需显式 `UserDefaults(suiteName: "local.tools.gpusafeguard")`）；
+  迁移放在 `App.init()` 里、在 `AppState()` 之前执行，否则 @Published 初值先把空值读进去了。
+
+### 结果
+
+- Settings 只剩：Mac Render Adapt（单通道）+ Snapshot Cleanup + Unity Tmp Cleanup
+- 注入仍是 5 个 `.cs`，P4 里 11 条 opened for add 不变
+
 ## v2.0.3 - 2026-11-30 - 更新检查不再被过期 token 打挂；Settings 段序修正
 
 ### 实测到的问题

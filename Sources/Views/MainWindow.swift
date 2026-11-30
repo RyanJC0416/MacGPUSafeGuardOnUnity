@@ -42,7 +42,7 @@ struct MainWindow: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("GpuSafeGuard")
+                Text("XYY_Mac_Helper")
                     .font(.title2)
                     .bold()
                 Text("v\(Updater.currentVersion())")

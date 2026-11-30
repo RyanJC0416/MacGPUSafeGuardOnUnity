@@ -21,7 +21,7 @@ struct UpdateResult {
 
 enum Updater {
     static let repo = "RyanJC0416/MacGPUSafeGuardOnUnity"
-    static let assetName = "GpuSafeGuard.app.zip"
+    static let assetName = "XYY_Mac_Helper.app.zip"
 
     static func currentVersion() -> String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
@@ -124,8 +124,8 @@ enum Updater {
             .appendingPathComponent("Library/Application Support/MacGPUSafeGuard/updates")
         try? FileManager.default.createDirectory(at: updatesDir, withIntermediateDirectories: true)
 
-        let zipPath = updatesDir.appendingPathComponent("GpuSafeGuard_\(version).zip").path
-        let extractDir = updatesDir.appendingPathComponent("GpuSafeGuard_\(version)").path
+        let zipPath = updatesDir.appendingPathComponent("XYY_Mac_Helper_\(version).zip").path
+        let extractDir = updatesDir.appendingPathComponent("XYY_Mac_Helper_\(version)").path
         let fm = FileManager.default
         var lastError = "Download failed"
 
@@ -136,7 +136,7 @@ enum Updater {
             var curlArgs = [
                 "curl", "-fL", "--retry", "3", "--retry-delay", "2",
                 "--connect-timeout", "20", "--max-time", "180",
-                "-A", "GpuSafeGuard-Updater/\(currentVersion())",
+                "-A", "XYY-Mac-Helper/\(currentVersion())",
                 "-o", zipPath, url
             ]
             if let token = githubToken(), !token.isEmpty {
@@ -172,11 +172,11 @@ enum Updater {
                 continue
             }
 
-            let newApp = (extractDir as NSString).appendingPathComponent("GpuSafeGuard.app")
+            let newApp = (extractDir as NSString).appendingPathComponent("XYY_Mac_Helper.app")
             if fm.fileExists(atPath: newApp) {
                 return nil
             }
-            lastError = "Unzip failed (attempt \(attempt)/3): GpuSafeGuard.app missing in archive"
+            lastError = "Unzip failed (attempt \(attempt)/3): XYY_Mac_Helper.app missing in archive"
         }
 
         return lastError
@@ -193,7 +193,7 @@ enum Updater {
             Cannot update: App is running from a quarantined location.
             
             To fix:
-            1. Move GpuSafeGuard.app to /Applications/
+            1. Move XYY_Mac_Helper.app to /Applications/
             2. Restart the app from /Applications/
             3. Try updating again
             
@@ -204,7 +204,7 @@ enum Updater {
         let appDir = (appPath as NSString).deletingLastPathComponent
         let updatesDir = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/MacGPUSafeGuard/updates")
-        let extractDir = updatesDir.appendingPathComponent("GpuSafeGuard_\(version)").path
+        let extractDir = updatesDir.appendingPathComponent("XYY_Mac_Helper_\(version)").path
 
         let script = """
         #!/bin/bash

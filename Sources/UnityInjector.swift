@@ -2,24 +2,22 @@ import Foundation
 import CryptoKit
 
 /// Three bundled apply channels (independent P4 apply, shared default CL).
+/// 现在只有一条注入通道：运行时渲染适配（Metal）。
+/// 老的四条通道（SceneGuard 核心 / SceneGuard Tools / Project Patches）已删除：
+/// 那些是 v1 时期为"Scene 全白/全黑"做的绕行方案（接管 SceneView 渲染）与排查脚本，
+/// 现在 Scene 正常，留着只是风险面。
 enum InjectorChannel: String, Sendable {
     case innerSafe = "inner-safe"
-    case sceneGuard = "scene-guard"
-    case sceneGuardTools = "scene-guard-tools"
 
     var bundleSubdirectory: String {
         switch self {
         case .innerSafe: return "templates"
-        case .sceneGuard: return "scene-guard"
-        case .sceneGuardTools: return "scene-guard-tools"
         }
     }
 
     var displayName: String {
         switch self {
         case .innerSafe: return "Mac Render Adapt"
-        case .sceneGuard: return "SceneGuard"
-        case .sceneGuardTools: return "SceneGuard Tools"
         }
     }
 }
@@ -53,48 +51,15 @@ struct UnityInjector {
         ),
     ]
 
-    // 2. SceneGuard core — SceneView fallback repair (P4 CL 200404)
-    static let sceneGuardSpecs: [InjectorTarget] = [
-        InjectorTarget(id: "SceneGuardFolder", relativePath: "Assets/Editor/SceneGuard.meta"),
-        InjectorTarget(id: "SceneGuardFallback", relativePath: "Assets/Editor/SceneGuardSceneViewFallbackRenderer.cs"),
-        InjectorTarget(id: "SceneGuardFallbackMeta", relativePath: "Assets/Editor/SceneGuardSceneViewFallbackRenderer.cs.meta"),
-        InjectorTarget(id: "SceneGuardLitShader", relativePath: "Assets/Editor/SceneGuardSceneViewLitFallback.shader"),
-        InjectorTarget(id: "SceneGuardLitShaderMeta", relativePath: "Assets/Editor/SceneGuardSceneViewLitFallback.shader.meta"),
-        InjectorTarget(id: "SceneGuardSkyShader", relativePath: "Assets/Editor/SceneGuardSceneViewSkyboxFallback.shader"),
-        InjectorTarget(id: "SceneGuardSkyShaderMeta", relativePath: "Assets/Editor/SceneGuardSceneViewSkyboxFallback.shader.meta"),
-        InjectorTarget(id: "SceneGuardWaterShader", relativePath: "Assets/Editor/SceneGuardSceneViewWaterFallback.shader"),
-        InjectorTarget(id: "SceneGuardWaterShaderMeta", relativePath: "Assets/Editor/SceneGuardSceneViewWaterFallback.shader.meta"),
-        InjectorTarget(id: "SceneGuardEcoHooks", relativePath: "Assets/Editor/SceneGuard/SceneGuardSceneViewEcoEngineHooks.cs"),
-        InjectorTarget(id: "SceneGuardEcoHooksMeta", relativePath: "Assets/Editor/SceneGuard/SceneGuardSceneViewEcoEngineHooks.cs.meta"),
-    ]
-
-    // 3. SceneGuard diagnostics only (P4 CL 200405)
-    static let sceneGuardToolsSpecs: [InjectorTarget] = [
-        InjectorTarget(id: "SceneGuardDisableFeatures", relativePath: "Assets/Editor/SceneGuardDisableAllFeatures.cs"),
-        InjectorTarget(id: "SceneGuardDisableFeaturesMeta", relativePath: "Assets/Editor/SceneGuardDisableAllFeatures.cs.meta"),
-        InjectorTarget(id: "SceneGuardGameTrace", relativePath: "Assets/Editor/SceneGuardGameVsSceneViewTrace.cs"),
-        InjectorTarget(id: "SceneGuardGameTraceMeta", relativePath: "Assets/Editor/SceneGuardGameVsSceneViewTrace.cs.meta"),
-        InjectorTarget(id: "SceneGuardPipelineTrace", relativePath: "Assets/Editor/SceneGuardSceneViewPipelineTrace.cs"),
-        InjectorTarget(id: "SceneGuardPipelineTraceMeta", relativePath: "Assets/Editor/SceneGuardSceneViewPipelineTrace.cs.meta"),
-    ]
 
     private var targetSpecs: [InjectorTarget] {
-        switch channel {
-        case .innerSafe: return Self.innerSafeSpecs
-        case .sceneGuard: return Self.sceneGuardSpecs
-        case .sceneGuardTools: return Self.sceneGuardToolsSpecs
-        }
+        Self.innerSafeSpecs
     }
 
     private func bundledTemplateURL(for spec: InjectorTarget) -> URL? {
         guard let base = Bundle.main.resourceURL?
             .appendingPathComponent(channel.bundleSubdirectory, isDirectory: true) else { return nil }
-        switch channel {
-        case .innerSafe:
-            return base.appendingPathComponent(spec.basename)
-        case .sceneGuard, .sceneGuardTools:
-            return base.appendingPathComponent(spec.relativePath)
-        }
+        return base.appendingPathComponent(spec.basename)
     }
 
     func check() -> [InjectorTarget] {

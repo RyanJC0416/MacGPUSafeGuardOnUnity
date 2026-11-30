@@ -1,12 +1,23 @@
 import Foundation
 
 enum AppPaths {
+    /// 新名字（XYY_Mac_Helper）；老名字的数据目录会一次性迁移过来，别让配置和快照丢。
+    static let supportDirName = "XYY_Mac_Helper"
+    static let legacySupportDirName = "MacGPUSafeGuard"
+
     static let supportDir: URL = {
-        let url = FileManager.default
+        let base = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("MacGPUSafeGuard", isDirectory: true)
+        let url = base.appendingPathComponent(supportDirName, isDirectory: true)
+        let legacy = base.appendingPathComponent(legacySupportDirName, isDirectory: true)
+
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: url.path), fm.fileExists(atPath: legacy.path) {
+            // 首次以新名字启动：整目录搬过来（watchdog 脚本、快照、更新缓存都在里面）
+            try? fm.moveItem(at: legacy, to: url)
+        }
         // fail loud: if Application Support is unwritable, every feature breaks downstream
-        try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try! fm.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }()
 
@@ -22,14 +33,52 @@ enum AppPaths {
 }
 
 enum DefaultsKey {
-    static let p4Binary = "gsg.p4Binary"
-    static let p4Port = "gsg.p4Port"
-    static let p4Client = "gsg.p4Client"
-    static let p4User = "gsg.p4User"
-    static let unityProjectPath = "gsg.unityProjectPath"
-    static let unityEditorBinary = "gsg.unityEditorBinary"
-    static let defaultChangelist = "gsg.defaultChangelist"
-    static let p4Password = "gsg.p4Password"
+    /// 老 key 前缀是 gsg.*，改名时统一迁到 xyy.*（一次性，且只在目标为空时写）
+    static let legacyPrefix = "gsg."
+    static let prefix = "xyy."
+
+    static func key(_ name: String) -> String { prefix + name }
+
+    /// 在 AppState init 里调一次，把 gsg.* 的旧值搬过来
+    static func migrateLegacyDefaultsIfNeeded() {
+        let d = UserDefaults.standard
+        // UserDefaults 是按 bundle id 分域的：改名后新域里看不到老的 gsg.*，
+        // 必须显式打开老域（local.tools.gpusafeguard）读一次。
+        let legacyDomains = ["local.tools.gpusafeguard"]
+        let legacyStores = legacyDomains.compactMap { UserDefaults(suiteName: $0) }
+        var migrated: [String] = []
+
+        for name in ["p4Binary", "p4Port", "p4Client", "p4User", "unityProjectPath",
+                     "unityEditorBinary", "defaultChangelist", "p4Password"] {
+            let newKey = prefix + name
+            if d.object(forKey: newKey) != nil { continue }
+
+            // 先看同一域里的老 key（老版本用 gsg.* 存在同一个 domain 的情况）
+            if let v = d.object(forKey: legacyPrefix + name) {
+                d.set(v, forKey: newKey)
+                migrated.append(name)
+                continue
+            }
+            // 再看老 bundle 的域
+            for store in legacyStores {
+                if let v = store.object(forKey: legacyPrefix + name) {
+                    d.set(v, forKey: newKey)
+                    migrated.append(name)
+                    break
+                }
+            }
+        }
+        if !migrated.isEmpty { d.synchronize() }
+    }
+
+    static let p4Binary = "xyy.p4Binary"
+    static let p4Port = "xyy.p4Port"
+    static let p4Client = "xyy.p4Client"
+    static let p4User = "xyy.p4User"
+    static let unityProjectPath = "xyy.unityProjectPath"
+    static let unityEditorBinary = "xyy.unityEditorBinary"
+    static let defaultChangelist = "xyy.defaultChangelist"
+    static let p4Password = "xyy.p4Password"
 }
 
 struct WatchdogStatus: Equatable {

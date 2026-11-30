@@ -2,9 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-APP="GpuSafeGuard.app"
-NAME="GpuSafeGuard"
-BUNDLE_ID="local.tools.gpusafeguard"
+APP="XYY_Mac_Helper.app"
+NAME="XYY_Mac_Helper"
+BUNDLE_ID="local.tools.xyy-mac-helper"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
@@ -38,20 +38,6 @@ if [ -d "Resources/templates" ]; then
   cp -R Resources/templates/* "$APP/Contents/Resources/templates/"
 fi
 
-# Project patches (marker-based edits to project-owned files; checkout only)
-if [ -d "Resources/patches" ]; then
-  mkdir -p "$APP/Contents/Resources/patches"
-  cp -R Resources/patches/* "$APP/Contents/Resources/patches/"
-fi
-
-# SceneGuard core + diagnostics (separate apply channels — preserve Assets/ tree)
-for bundle in scene-guard scene-guard-tools; do
-  if [ -d "Resources/$bundle" ]; then
-    mkdir -p "$APP/Contents/Resources/$bundle"
-    cp -R "Resources/$bundle/"* "$APP/Contents/Resources/$bundle/"
-  fi
-done
-
 echo "Writing Info.plist…"
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -61,10 +47,10 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>CFBundleExecutable</key><string>$NAME</string>
     <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
     <key>CFBundleName</key><string>$NAME</string>
-    <key>CFBundleDisplayName</key><string>GpuSafeGuard</string>
+    <key>CFBundleDisplayName</key><string>XYY_Mac_Helper</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>2.0.3</string>
+    <key>CFBundleShortVersionString</key><string>2.1.0</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>

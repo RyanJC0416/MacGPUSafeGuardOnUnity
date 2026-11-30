@@ -4,9 +4,7 @@ import SwiftUI
 enum BusyKind: String, Hashable, Sendable {
     case watchdog, p4
     case injector, apply
-    case sceneGuardInjector, sceneGuardApply
-    case sceneGuardToolsInjector, sceneGuardToolsApply
-    case patches
+    case patchesPlaceholderRemoved
 }
 
 @MainActor
@@ -32,13 +30,7 @@ final class AppState: ObservableObject {
     @Published var newChangelistError: String? = nil
 
     @Published var injectorTargets: [InjectorTarget] = UnityInjector.innerSafeSpecs
-    @Published var sceneGuardTargets: [InjectorTarget] = UnityInjector.sceneGuardSpecs
-    @Published var sceneGuardToolsTargets: [InjectorTarget] = UnityInjector.sceneGuardToolsSpecs
-    @Published var patchTargets: [PatchRow] = []
     @Published var lastApplyResults: [InjectorResult] = []
-    @Published var lastSceneGuardApplyResults: [InjectorResult] = []
-    @Published var lastSceneGuardToolsApplyResults: [InjectorResult] = []
-    @Published var lastPatchApplyResults: [InjectorResult] = []
     @Published var processList: String = ""
     @Published var updateStatus: UpdateStatus = .idle
     /// 启动时静默检查失败的原因（不弹红字，仅用于排查/日志）
@@ -98,85 +90,6 @@ final class AppState: ObservableObject {
         UnityInjector(channel: channel, unityProjectPath: unityProjectPath, p4: makeP4())
     }
 
-
-    /// 补丁状态汇总（detached 任务里用；只做纯计算，不碰 UI 状态）。
-    private nonisolated static func collectPatchRows(_ inj: PatchInjector) -> [PatchRow] {
-        inj.loadSpecs().map { spec in
-            let text: String
-            switch inj.status(of: spec) {
-            case .applied: text = "applied"
-            case .notApplied: text = "not applied"
-            case .targetMissing: text = "target missing"
-            case .anchorMissing: text = "anchor missing (需更新补丁)"
-            case .payloadMissing: text = "payload missing"
-            }
-            return PatchRow(id: spec.id, target: spec.target, note: spec.note ?? "", statusText: text)
-        }
-    }
-
-    func makePatchInjector() -> PatchInjector? {
-        guard let base = Bundle.main.resourceURL else { return nil }
-        return PatchInjector(
-            unityProjectPath: unityProjectPath,
-            p4: makeP4(),
-            patchBundleURL: base.appendingPathComponent("patches", isDirectory: true)
-        )
-    }
-
-    /// 工程自有文件的补丁通道：只 checkout（p4 edit），永不 submit / add。
-    func refreshPatches() {
-        guard !busy.contains(.patches) else { return }
-        busy.insert(.patches)
-        guard let inj = makePatchInjector() else {
-            busy.remove(.patches)
-            patchTargets = []
-            return
-        }
-        Task.detached(priority: .userInitiated) {
-            let rows = AppState.collectPatchRows(inj)
-            await MainActor.run {
-                self.patchTargets = rows
-                self.busy.remove(.patches)
-            }
-        }
-    }
-
-    func applyPatches() {
-        guard !busy.contains(.patches) else { return }
-        busy.insert(.patches)
-        guard let inj = makePatchInjector() else {
-            busy.remove(.patches)
-            return
-        }
-        let cl = defaultChangelist
-        Task.detached(priority: .userInitiated) {
-            let out = inj.applyAll(changelist: cl)
-            let results = out.map { InjectorResult(basename: $0.id, action: $0.action, ok: $0.ok) }
-            let rows = AppState.collectPatchRows(inj)
-            await MainActor.run {
-                self.lastPatchApplyResults = results
-                self.patchTargets = rows
-                self.busy.remove(.patches)
-            }
-        }
-    }
-
-    func revertPatches() {
-        guard !busy.contains(.patches) else { return }
-        busy.insert(.patches)
-        guard let inj = makePatchInjector() else {
-            busy.remove(.patches)
-            return
-        }
-        Task.detached(priority: .userInitiated) {
-            let out = inj.revertAll()
-            let results = out.map { InjectorResult(basename: $0.id, action: $0.action, ok: $0.ok) }
-            await MainActor.run {
-                self.lastPatchApplyResults = results
-                self.busy.remove(.patches)
-            }
-        }
-    }
 
     func activateWatchdog() {
         guard !busy.contains(.watchdog) else { return }
@@ -378,32 +291,6 @@ final class AppState: ObservableObject {
         }
     }
 
-    func refreshSceneGuard() {
-        guard !busy.contains(.sceneGuardInjector) else { return }
-        busy.insert(.sceneGuardInjector)
-        let inj = makeInjector(channel: .sceneGuard)
-        Task.detached(priority: .userInitiated) {
-            let targets = inj.check()
-            await MainActor.run {
-                self.sceneGuardTargets = targets
-                self.busy.remove(.sceneGuardInjector)
-            }
-        }
-    }
-
-    func refreshSceneGuardTools() {
-        guard !busy.contains(.sceneGuardToolsInjector) else { return }
-        busy.insert(.sceneGuardToolsInjector)
-        let inj = makeInjector(channel: .sceneGuardTools)
-        Task.detached(priority: .userInitiated) {
-            let targets = inj.check()
-            await MainActor.run {
-                self.sceneGuardToolsTargets = targets
-                self.busy.remove(.sceneGuardToolsInjector)
-            }
-        }
-    }
-
     func applyInnerSafe() {
         guard !busy.contains(.apply) else { return }
         busy.insert(.apply)
@@ -416,38 +303,6 @@ final class AppState: ObservableObject {
                 self.lastApplyResults = results
                 self.injectorTargets = targets
                 self.busy.remove(.apply)
-            }
-        }
-    }
-
-    func applySceneGuard() {
-        guard !busy.contains(.sceneGuardApply) else { return }
-        busy.insert(.sceneGuardApply)
-        let inj = makeInjector(channel: .sceneGuard)
-        let cl = defaultChangelist
-        Task.detached(priority: .userInitiated) {
-            let results = inj.apply(changelist: cl)
-            let targets = inj.check()
-            await MainActor.run {
-                self.lastSceneGuardApplyResults = results
-                self.sceneGuardTargets = targets
-                self.busy.remove(.sceneGuardApply)
-            }
-        }
-    }
-
-    func applySceneGuardTools() {
-        guard !busy.contains(.sceneGuardToolsApply) else { return }
-        busy.insert(.sceneGuardToolsApply)
-        let inj = makeInjector(channel: .sceneGuardTools)
-        let cl = defaultChangelist
-        Task.detached(priority: .userInitiated) {
-            let results = inj.apply(changelist: cl)
-            let targets = inj.check()
-            await MainActor.run {
-                self.lastSceneGuardToolsApplyResults = results
-                self.sceneGuardToolsTargets = targets
-                self.busy.remove(.sceneGuardToolsApply)
             }
         }
     }

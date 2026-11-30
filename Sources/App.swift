@@ -4,12 +4,17 @@ import Combine
 
 @main
 @MainActor
-struct GpuSafeGuardApp: App {
+struct XYYMacHelperApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @StateObject private var state = AppState()
+    @StateObject private var state: AppState
 
     init() {
-        delegate.setupStatusItem(with: state)
+        // 必须在 AppState() 初始化**之前**跑：AppState 的 @Published 初值就是在这里读出来的，
+        // 晚一步就会把空的 xyy.* 读进去，老域的配置白搬。
+        DefaultsKey.migrateLegacyDefaultsIfNeeded()
+        let s = AppState()
+        _state = StateObject(wrappedValue: s)
+        delegate.setupStatusItem(with: s)
     }
 
     var body: some Scene {
@@ -64,7 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             btn.image = MenuBarIconRenderer.image(for: state.iconState)
             btn.imagePosition = .imageOnly
             btn.imageScaling = .scaleProportionallyDown
-            btn.toolTip = "GpuSafeGuard"
+            btn.toolTip = "XYY_Mac_Helper"
         }
         item.menu = buildMenu()
         self.statusItem = item
@@ -114,7 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
-        let quit = NSMenuItem(title: "Quit GpuSafeGuard", action: #selector(quitApp), keyEquivalent: "q")
+        let quit = NSMenuItem(title: "Quit XYY_Mac_Helper", action: #selector(quitApp), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
 
