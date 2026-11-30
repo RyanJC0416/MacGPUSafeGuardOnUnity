@@ -1,5 +1,34 @@
 # MacGPUSafeGuard Changelog
 
+## v2.0.2 - 2026-11-30 - 注入物必须进 P4（否则一次同步就没了）+ 清理历史死 CL
+
+### 为什么必须 checkout
+
+注入文件虽然真源在本仓库，但**只躺在工作区、不进 P4 的文件，一次干净同步 / clean 就消失**。
+所以 Apply 时变为：
+
+- 新文件：写入 → `p4 add -c <CL>`（只 opened for add，**永不 submit**）
+- 已跟踪文件：`p4 edit`（checkout）→ 覆盖
+- 收尾再扫一遍所有产物，把"已存在但还没进 P4"的补齐 ——
+  尤其是 **Unity 导入后才生成的 `.cs.meta`**。缺 `.meta` 会让下次同步重新生成 GUID，
+  场景/预制体引用全断。
+- 目录 meta（`Assets/scripts/Performance.meta`）同样纳入。
+
+### 清理历史死条目
+
+- CL 203484 原有 15 条，其中 **11 条指向磁盘上已不存在的文件**（SceneGuard 9 条 +
+  `RuntimePerfSampler.cs` 2 条，都被一次同步清掉了）。全部 revert。
+- CL 217682（QAGMForMac，7 条）与 CL 193907（后台编译工具，5 条）**文件同样全都不存在**，
+  且备份里也找不到内容，已 revert 并删除空 CL。
+- 最终只剩一个 pending CL：**203484 `[Mac 适配] GpuSafeGuard`，11 条**
+  = 5 个 `.cs` + 5 个 `.cs.meta` + `Performance.meta`。
+
+### 实测
+
+- 把 5 个文件从 CL 撤出并删除（模拟干净同步）→ 跑 Apply →
+  自动写回并 `opened for add: 5 个 .cs + Performance.meta`；
+  Unity 导入生成 `.cs.meta` 后再跑一次 → 5 个 meta 一并 opened for add。CL 收敛到 11 条。
+
 ## v2.0.1 - 2026-11-30 - 实机验证后的关键修正：Editor 里绝不改序列化资产
 
 ### 实测发现（本地 Unity 2022.3.62f2c1 / M5 Pro / Metal 真跑）

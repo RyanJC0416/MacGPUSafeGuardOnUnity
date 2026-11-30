@@ -140,7 +140,8 @@ struct UnityInjector {
             case .templateMissing:
                 results.append(InjectorResult(basename: t.basename, action: "ERROR: bundled template not found", ok: false))
             case .missing:
-                // 注入文件归 App 自己的 GitHub 仓库所有：只写文件，不进 P4。
+                // 注入文件归 App 仓库所有（真源在 GitHub），但必须在 P4 里 opened for add：
+                // 不进 P4 的文件，一次干净同步/clean 就会消失。只 add 不 submit。
                 do {
                     try FileManager.default.createDirectory(
                         at: targetURL.deletingLastPathComponent(),
@@ -148,7 +149,31 @@ struct UnityInjector {
                     )
                     let data = try Data(contentsOf: templateURL)
                     try data.write(to: targetURL, options: .atomic)
-                    results.append(InjectorResult(basename: t.basename, action: "wrote (app-owned, not added to P4)", ok: true))
+
+                    var opened: [String] = []
+                    var failures: [String] = []
+                    for path in Self.p4PathsFor(targetURL) {
+                        guard FileManager.default.fileExists(atPath: path) else { continue }
+                        if p4.isTracked(file: path) { continue }
+                        let r = p4.add(file: path, changelist: changelist)
+                        if r.ok || Self.isAlreadyOpened(r) {
+                            opened.append((path as NSString).lastPathComponent)
+                        } else {
+                            let snippet = (r.stderr.isEmpty ? r.stdout : r.stderr).prefix(160)
+                            failures.append("\((path as NSString).lastPathComponent): \(snippet)")
+                        }
+                    }
+
+                    if failures.isEmpty {
+                        let detail = opened.isEmpty ? "" : " + p4 add [\(opened.joined(separator: ", "))]"
+                        results.append(InjectorResult(basename: t.basename, action: "wrote\(detail)", ok: true))
+                    } else {
+                        results.append(InjectorResult(
+                            basename: t.basename,
+                            action: "wrote but p4 add FAILED: \(failures.joined(separator: "; "))",
+                            ok: false
+                        ))
+                    }
                 } catch {
                     results.append(InjectorResult(basename: t.basename, action: "ERROR (write): \(error.localizedDescription)", ok: false))
                 }
@@ -176,7 +201,51 @@ struct UnityInjector {
                 }
             }
         }
+        // 收尾：把"已经存在但还没进 P4"的产物补齐（尤其是 Unity 导入后生成的 .cs.meta）。
+        // 少了 .meta，下次同步会让 Unity 重新生成 GUID，场景/预制体引用全断。
+        do {
+            var opened: [String] = []
+            for t in check() {
+                let targetURL = projectURL.appendingPathComponent(t.relativePath)
+                for path in Self.p4PathsFor(targetURL) {
+                    guard FileManager.default.fileExists(atPath: path) else { continue }
+                    if p4.isTracked(file: path) { continue }
+                    let r = p4.add(file: path, changelist: changelist)
+                    if r.ok || Self.isAlreadyOpened(r) {
+                        opened.append((path as NSString).lastPathComponent)
+                    }
+                }
+            }
+            if !opened.isEmpty {
+                let unique = Array(Set(opened)).sorted()
+                results.append(InjectorResult(
+                    basename: "(p4)",
+                    action: "opened for add: " + unique.joined(separator: ", "),
+                    ok: true
+                ))
+            }
+        }
+
         return results
+    }
+
+    /// 一个注入产物在 P4 里需要同时打开的文件：本体、Unity 生成的 .meta、以及所在目录的 .meta。
+    /// 少加任何一个，下次干净同步都会缺东西（缺 .meta 会让 Unity 重新生成 GUID，引用全断）。
+    static func p4PathsFor(_ url: URL) -> [String] {
+        var paths = [url.path]
+        let meta = url.path + ".meta"
+        if FileManager.default.fileExists(atPath: meta) { paths.append(meta) }
+        let parent = url.deletingLastPathComponent()
+        // 目录的 meta 是**同级**的 <目录名>.meta，不是目录里面的文件
+        let parentMeta = parent.deletingLastPathComponent()
+            .appendingPathComponent(parent.lastPathComponent + ".meta").path
+        if FileManager.default.fileExists(atPath: parentMeta) { paths.append(parentMeta) }
+        return paths
+    }
+
+    static func isAlreadyOpened(_ r: ShellResult) -> Bool {
+        let text = r.stderr + r.stdout
+        return text.contains("already opened") || text.contains("already open for add")
     }
 
     private static func sha256(of url: URL) -> String? {
