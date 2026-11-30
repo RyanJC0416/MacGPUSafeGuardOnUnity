@@ -272,26 +272,48 @@ struct InjectSettings: View {
     @EnvironmentObject var state: AppState
 
     private var targets: [InjectorTarget] { state.injectorTargets.scriptsWithMetaMerged }
-    private var pending: Bool { targets.contains { $0.status == .drift || $0.status == .missing } }
+    private var summary: InjectSummary { state.injectSummary }
+    private var contentPending: Bool { targets.contains { $0.status == .drift || $0.status == .missing } }
+    /// 内容一致但没进 P4，也算"需要处理"：注入的收尾步骤会把它们 add 进 CL
+    private var p4Pending: Bool { summary.p4Known && !summary.notInP4.isEmpty }
+    private var pending: Bool { contentPending || p4Pending }
 
     private var blocker: String? {
         if state.unityProjectPath.isEmpty { return "先在「Unity」里设置工程路径" }
         return nil
     }
 
+    private var busy: Bool { state.busy.contains(.injector) || state.busy.contains(.p4) }
+
     var body: some View {
         Card(title: "Mac Render Adapt", icon: "cpu", subtitle: "Assets/scripts/Performance/") {
             HStack(spacing: 4) {
-                if state.busy.contains(.injector) {
+                if busy {
                     ProgressView().controlSize(.mini)
+                    Text("正在向 P4 核实…").font(.system(size: 10)).foregroundStyle(.tertiary)
                 } else if let at = state.injectorCheckedAt {
-                    Text("比对于 \(Self.timeFmt.string(from: at))")
+                    Text("核实于 \(Self.timeFmt.string(from: at))")
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
                 }
-                MiniButton(icon: "arrow.clockwise", help: "重新比对（每 9 秒也会自动比对）") { state.refreshInjector() }
+                MiniButton(icon: "arrow.clockwise", help: "重新比对文件，并向 P4 核实 CL（后台每 27 秒也会核实一次）") {
+                    state.refreshP4()
+                    state.refreshInjector(withP4: true)
+                }
+                .disabled(busy)
             }
         } content: {
+            HStack(spacing: 6) {
+                InjectStatusPills(summary: summary,
+                                  syncedCount: targets.filter { $0.status == .inSync }.count,
+                                  total: targets.count)
+                Spacer()
+            }
+            if let err = summary.p4Error {
+                Notice(icon: "exclamationmark.triangle.fill", color: .orange,
+                       text: "连不上 P4，无法确认文件是否在 CL 里：\(err)")
+            }
+
             VStack(spacing: 0) {
                 ForEach(Array(targets.enumerated()), id: \.element.id) { idx, t in
                     HStack(spacing: 8) {
@@ -307,6 +329,7 @@ struct InjectSettings: View {
                             .lineLimit(1)
                         Spacer()
                         Pill(text: label(t.status), color: color(t.status))
+                        p4Pill(for: t)
                     }
                     .padding(.vertical, 6)
                     if idx < targets.count - 1 { Divider() }
@@ -317,7 +340,7 @@ struct InjectSettings: View {
                 Button {
                     state.applyInnerSafe()
                 } label: {
-                    Label(pending ? "注入到工程" : "已是最新", systemImage: pending ? "square.and.arrow.down" : "checkmark")
+                    Label(buttonTitle, systemImage: pending ? "square.and.arrow.down" : "checkmark")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!pending || blocker != nil || state.busy.contains(.apply))
@@ -327,7 +350,11 @@ struct InjectSettings: View {
                 } else if let blocker {
                     Text(blocker).font(.system(size: 11)).foregroundStyle(.orange)
                 } else if !pending {
-                    Text("脚本与 .meta 均与 App 内模板逐字节一致").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(summary.p4OK ? "内容一致，且全部在 P4 CL 里" : "内容一致")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                } else if p4Pending && !contentPending {
+                    Text("文件在磁盘上，但没进 CL：下次 sync / clean 会被删掉")
+                        .font(.system(size: 11)).foregroundStyle(.red)
                 }
                 Spacer()
             }
@@ -357,7 +384,7 @@ struct InjectSettings: View {
         Card(title: "注意", icon: "lightbulb") {
             VStack(alignment: .leading, spacing: 4) {
                 bullet("Editor 里只跑运行时修复（Metal buffer 兜底、VG 修复），画质档位等只在打包版生效——Editor 改了会被 Unity 写回资产。")
-                bullet("新文件会 p4 add 进上面的 CL，Unity 导入后生成的 .meta 再注入一次会自动补进去。")
+                bullet("脚本和 .meta（固定 GUID）一起写入并 p4 add 进 CL；只 checkout，不提交。CL 状态以 P4 实际查询为准。")
                 bullet("注入后需要回到 Unity 等它编译完成。")
             }
         }
@@ -372,6 +399,27 @@ struct InjectSettings: View {
             Text("·").foregroundStyle(.secondary)
             Text(t).font(.system(size: 11)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var buttonTitle: String {
+        if contentPending { return "注入到工程" }
+        if p4Pending { return "补加到 CL" }
+        return "已是最新"
+    }
+
+    /// 某个脚本（连同它的 .meta）在 P4 里的状态
+    @ViewBuilder
+    private func p4Pill(for t: InjectorTarget) -> some View {
+        let states = [state.injectorP4[t.relativePath], state.injectorP4[t.relativePath + ".meta"]].compactMap { $0 }
+        if states.isEmpty {
+            Pill(text: "P4 ?", color: .secondary)
+        } else if states.contains(where: { $0 == .untracked || $0 == .unknown }) {
+            Pill(text: "未进 CL", color: .red)
+        } else if case .opened(let cl, _)? = states.first {
+            Pill(text: cl == "default" ? "default" : "CL \(cl)", color: cl == "default" ? .orange : .secondary)
+        } else {
+            Pill(text: "depot", color: .secondary)
         }
     }
 

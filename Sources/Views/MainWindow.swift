@@ -127,7 +127,8 @@ struct HeroStatus: View {
 
     private var watchdogOn: Bool { state.watchdogStatus.running }
     private var editorOn: Bool { state.unityProcesses.editorRunning }
-    private var injectOK: Bool { state.injectorTargets.allSatisfy { $0.status == .inSync } }
+    private var injectOK: Bool { state.injectSummary.contentOK && (state.injectSummary.p4OK || state.injectSummary.p4Error != nil || !state.injectSummary.p4Known) }
+    private var notInP4: Bool { state.injectSummary.p4Known && !state.injectSummary.notInP4.isEmpty }
 
     private var level: (icon: String, text: String, color: Color, neutral: Bool) {
         if let evt = state.lastKillEvent, Date().timeIntervalSince(evt.date) < 300 {
@@ -135,6 +136,9 @@ struct HeroStatus: View {
         }
         if editorOn && !watchdogOn {
             return ("exclamationmark.shield.fill", "Unity 在运行，但卡死监控没开", .orange, false)
+        }
+        if notInP4 {
+            return ("exclamationmark.triangle.fill", "渲染适配脚本没在 P4 的 CL 里，下次 sync 会被清掉", .red, false)
         }
         if !injectOK {
             return ("arrow.triangle.2.circlepath", "工程里的渲染适配脚本与 App 不一致，需要重新注入", .orange, false)
@@ -334,15 +338,11 @@ struct RenderAdaptCard: View {
 
     var body: some View {
         Card(title: "Mac 渲染适配", icon: "cpu", subtitle: "运行时注入 · \(targets.count) 个脚本") {
-            Button(allSynced ? "管理…" : "去注入…", action: openSettings)
+            Button(state.injectSummary.allOK ? "管理…" : "去处理…", action: openSettings)
                 .controlSize(.small)
         } content: {
             HStack(spacing: 6) {
-                Pill(text: allSynced ? "已同步" : "\(synced)/\(targets.count) 已同步",
-                     color: allSynced ? .green : .orange)
-                if !state.defaultChangelist.isEmpty {
-                    Pill(text: "CL \(state.defaultChangelist)")
-                }
+                InjectStatusPills(summary: state.injectSummary, syncedCount: synced, total: targets.count)
                 Spacer()
             }
             FeatureGrid()

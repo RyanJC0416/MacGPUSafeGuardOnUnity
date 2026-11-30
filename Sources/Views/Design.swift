@@ -243,3 +243,40 @@ struct DangerButton: View {
         .opacity(enabled ? 1 : 0.6)
     }
 }
+
+
+// MARK: - 注入状态的统一文案（主窗口与设置页共用，避免两处说法不一致）
+
+struct InjectStatusPills: View {
+    let summary: InjectSummary
+    let syncedCount: Int
+    let total: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if summary.contentOK {
+                Pill(text: "内容一致", color: .green)
+            } else {
+                Pill(text: "内容 \(syncedCount)/\(total) 一致", color: .orange)
+            }
+            p4Pill
+        }
+    }
+
+    @ViewBuilder
+    private var p4Pill: some View {
+        if let err = summary.p4Error {
+            Pill(text: "P4 未确认", color: .secondary).help(err)
+        } else if !summary.p4Known {
+            Pill(text: "P4 检查中…", color: .secondary)
+        } else if !summary.notInP4.isEmpty {
+            Pill(text: "\(summary.notInP4.count) 个未纳入 P4", color: .red)
+                .help("这些文件没有在任何 CL 里，下次 sync / clean 会被删掉：\n" + summary.notInP4.joined(separator: "\n"))
+        } else if !summary.mixedCLs.isEmpty {
+            Pill(text: "分散在 CL " + summary.mixedCLs.joined(separator: " / "), color: .orange)
+        } else if let cl = summary.openedCL {
+            Pill(text: cl == "depot" ? "已在 depot" : (cl == "default" ? "在 default CL" : "CL \(cl) ✓"),
+                 color: cl == "default" ? .orange : .green)
+        }
+    }
+}

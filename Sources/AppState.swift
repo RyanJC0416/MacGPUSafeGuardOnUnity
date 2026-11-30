@@ -33,6 +33,8 @@ final class AppState: ObservableObject {
     @Published var processList: String = ""
     @Published var unityProcesses: UnityProcessSnapshot = UnityProcessSnapshot()
     @Published var injectorCheckedAt: Date? = nil
+    @Published var injectorP4: [String: P4FileState] = [:]   // key = relativePath
+    @Published var injectSummary = InjectSummary()
     @Published var updateStatus: UpdateStatus = .idle
     /// 启动时静默检查失败的原因（不弹红字，仅用于排查/日志）
     @Published var lastSilentUpdateError: String = ""
@@ -289,15 +291,45 @@ final class AppState: ObservableObject {
     /// 现在排一个"再来一次"，保证最后一次点击的结果一定会显示。
     private var injectorRefreshPending = false
 
-    func refreshInjector() {
+    /// - Parameter withP4: 同时向 P4 核实每个文件是否真的在 CL 里（用户点刷新、注入后、每 ~27 秒）。
+    ///   以前只比文件哈希，CL 号直接显示设置里的值——CL 被删了照样显示"已同步 · CL xxx"。
+    func refreshInjector(withP4: Bool = true) {
         if busy.contains(.injector) { injectorRefreshPending = true; return }
         busy.insert(.injector)
         let inj = makeInjector(channel: .innerSafe)
+        let p4 = makeP4()
+        let project = unityProjectPath
+        let previousP4 = injectorP4
+        let previousErr = injectSummary.p4Error
         Task.detached(priority: .userInitiated) {
             let targets = inj.check()
+            var states = previousP4
+            var p4Err = previousErr
+            if withP4, !project.isEmpty {
+                let paths = targets.map { URL(fileURLWithPath: project).appendingPathComponent($0.relativePath).path }
+                let (res, err) = p4.fileStates(paths)
+                if let res {
+                    states = [:]
+                    for t in targets {
+                        let full = URL(fileURLWithPath: project).appendingPathComponent(t.relativePath).path
+                        states[t.relativePath] = res[full] ?? .untracked
+                    }
+                    p4Err = nil
+                } else {
+                    states = [:]
+                    p4Err = err ?? "P4 查询失败"
+                }
+            }
+            let summary = AppState.summarize(targets: targets, p4: states, p4Error: p4Err)
             await MainActor.run {
                 self.injectorTargets = targets
+                self.injectorP4 = states
+                self.injectSummary = summary
                 self.injectorCheckedAt = Date()
+                // 设置里记的 CL 跟着现实走：文件都在某个 CL 里时，以那个为准
+                if let real = summary.openedCL, real != "default", real != self.defaultChangelist {
+                    self.defaultChangelist = real
+                }
                 self.busy.remove(.injector)
                 if self.injectorRefreshPending {
                     self.injectorRefreshPending = false
@@ -305,6 +337,26 @@ final class AppState: ObservableObject {
                 }
             }
         }
+    }
+
+    nonisolated static func summarize(targets: [InjectorTarget], p4: [String: P4FileState], p4Error: String?) -> InjectSummary {
+        var s = InjectSummary()
+        s.contentOK = !targets.isEmpty && targets.allSatisfy { $0.status == .inSync }
+        s.p4Error = p4Error
+        s.p4Known = p4Error == nil && !p4.isEmpty
+        guard s.p4Known else { return s }
+        var cls = Set<String>()
+        for t in targets {
+            switch p4[t.relativePath] ?? .unknown {
+            case .opened(let change, _): cls.insert(change)
+            case .tracked: break                         // 已经在 depot 里，同步不会删
+            case .untracked, .unknown: s.notInP4.append(t.basename)
+            }
+        }
+        if cls.count == 1 { s.openedCL = cls.first }
+        else if cls.count > 1 { s.mixedCLs = cls.sorted() }
+        else if s.notInP4.isEmpty { s.openedCL = "depot" }   // 全部已提交进 depot（别人提交过）
+        return s
     }
 
     func applyInnerSafe() {
@@ -318,16 +370,21 @@ final class AppState: ObservableObject {
             // 用户已手动选了 CL 就尊重用户选择。
             var cl = current
             var clNote: String? = nil
+            // 设置里的 CL 可能早已被删除/提交（例如之前的 203484），往里 add 会失败——先核实
+            if !cl.isEmpty, p4.isPendingChangelist(cl) == false {
+                clNote = "CL \(cl) 已不存在，改用其它 CL"
+                cl = ""
+            }
             if cl.isEmpty {
                 let (env, envErr) = p4.readEnv()
                 if envErr == nil {
                     let (list, _) = p4.listPendingChangelists(env: env)
                     if let mac = list.first(where: { $0.isMacAdaptation }) {
                         cl = mac.id
-                        clNote = "使用已有 CL \(mac.id)"
+                        clNote = (clNote.map { $0 + "；" } ?? "") + "使用已有 CL \(mac.id)"
                     } else {
                         let (newId, err) = p4.createChangelist(description: "[Mac 适配] XYY_Mac_Helper 注入（只 checkout，不提交）")
-                        if let newId { cl = newId; clNote = "新建 CL \(newId)" }
+                        if let newId { cl = newId; clNote = (clNote.map { $0 + "；" } ?? "") + "新建 CL \(newId)" }
                         else if let err { clNote = "建 CL 失败：\(err)" }
                     }
                 }
@@ -341,11 +398,10 @@ final class AppState: ObservableObject {
             if let note {
                 results.insert(InjectorResult(basename: "(CL)", action: note, ok: !note.contains("失败")), at: 0)
             }
-            let targets = inj.check()
             await MainActor.run {
                 self.lastApplyResults = results
-                self.injectorTargets = targets
                 self.busy.remove(.apply)
+                self.refreshInjector(withP4: true)   // 注入后立刻向 P4 核实，而不是只看本地哈希
             }
         }
     }
@@ -466,7 +522,7 @@ final class AppState: ObservableObject {
                 // 工程文件会在 App 之外变化（p4 sync / clean / revert），每 ~9 秒重新比对一次注入状态，
                 // 否则 UI 会一直停在旧结论上（11 个小文件的 sha256，开销可忽略）
                 self.injectorTick += 1
-                if self.injectorTick % 3 == 0 { self.refreshInjector() }
+                if self.injectorTick % 3 == 0 { self.refreshInjector(withP4: self.injectorTick % 9 == 0) }
             }
         }
     }

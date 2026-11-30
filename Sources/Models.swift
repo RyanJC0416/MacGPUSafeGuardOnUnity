@@ -158,6 +158,27 @@ struct PatchRow: Identifiable, Hashable {
     var ok: Bool = true
 }
 
+/// 注入文件在 P4 里的真实状态（来自 p4 fstat，不是设置里记的值）
+enum P4FileState: Equatable {
+    case opened(change: String, action: String)   // 已 checkout / add，在某个 CL 里（"default" 也算）
+    case tracked                                  // depot 里有、但没打开
+    case untracked                                // depot 里没有、也没打开 → 下次 clean 会被删
+    case unknown                                  // 没查到（P4 连不上）
+}
+
+/// 注入的整体结论：内容是否一致 + 是否真的在 P4 的 CL 里
+struct InjectSummary: Equatable {
+    var contentOK = false
+    var p4Known = false
+    var openedCL: String? = nil        // 所有文件都在同一个 CL 里时的 CL 号
+    var mixedCLs: [String] = []        // 分散在多个 CL
+    var notInP4: [String] = []         // 没进 P4 的文件名
+    var p4Error: String? = nil
+
+    var p4OK: Bool { p4Known && notInP4.isEmpty && mixedCLs.isEmpty && openedCL != nil }
+    var allOK: Bool { contentOK && p4OK }
+}
+
 struct InjectorResult: Identifiable, Hashable {
     let id = UUID()
     let basename: String

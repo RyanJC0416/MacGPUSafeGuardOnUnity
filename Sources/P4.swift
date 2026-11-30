@@ -144,6 +144,56 @@ struct P4Manager {
         edit(file: file, changelist: changelist)
     }
 
+    /// 批量查询文件的 P4 状态。`-vnet.maxwait=8`：这台服务器偶尔不响应，别让 UI 一直转。
+    /// 返回 nil 表示 P4 查询本身失败（连不上 / 认证失败），此时不能下任何结论。
+    func fileStates(_ paths: [String]) -> ([String: P4FileState]?, String?) {
+        guard !paths.isEmpty else { return ([:], nil) }
+        let r = Shell.run(p4Binary, args: ["-vnet.maxwait=8", "-ztag", "fstat"] + paths, cwd: cwd, env: p4Env)
+        var result: [String: P4FileState] = [:]
+        for p in paths { result[p] = .untracked }
+
+        var current: [String: String] = [:]
+        func flush() {
+            guard let file = current["clientFile"] else { current = [:]; return }
+            if let action = current["action"] {
+                result[file] = .opened(change: current["change"] ?? "default", action: action)
+            } else if current["headRev"] != nil, current["headAction"] != "delete" {
+                result[file] = .tracked
+            } else {
+                result[file] = .untracked
+            }
+            current = [:]
+        }
+        for raw in r.stdout.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw)
+            if line.isEmpty { flush(); continue }
+            guard line.hasPrefix("... ") else { continue }
+            let body = line.dropFirst(4)
+            guard let sp = body.firstIndex(of: " ") else { continue }
+            let key = String(body[..<sp]), value = String(body[body.index(after: sp)...])
+            if key == "depotFile", current["clientFile"] != nil { flush() }
+            current[key] = value
+        }
+        flush()
+
+        // 连接/认证类失败：stdout 为空且 stderr 里不是单纯的 "no such file"
+        let err = r.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let onlyMissing = err.split(separator: "\n").allSatisfy { $0.contains("no such file") || $0.contains("not in client view") }
+        if r.stdout.isEmpty && !err.isEmpty && !onlyMissing {
+            return (nil, err.split(separator: "\n").first.map(String.init) ?? err)
+        }
+        return (result, nil)
+    }
+
+    /// 某个 CL 是否还是本 client 的 pending CL（被删/被提交都会返回 false）
+    func isPendingChangelist(_ id: String) -> Bool? {
+        guard !id.isEmpty, id != "default" else { return true }
+        let r = Shell.run(p4Binary, args: ["-vnet.maxwait=8", "-ztag", "describe", "-s", id], cwd: cwd, env: p4Env)
+        if r.stdout.contains("... status pending") { return true }
+        if r.stdout.contains("... status submitted") || r.stderr.contains("no such changelist") { return false }
+        return nil
+    }
+
     /// 该文件是否已在 P4 版本库里被跟踪（决定能不能 `p4 edit`）。
     func isTracked(file: String) -> Bool {
         let r = Shell.run(p4Binary, args: ["files", "-e", file], cwd: cwd, env: p4Env)
