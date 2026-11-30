@@ -1,5 +1,37 @@
 # MacGPUSafeGuard Changelog
 
+## v2.0.1 - 2026-11-30 - 实机验证后的关键修正：Editor 里绝不改序列化资产
+
+### 实测发现（本地 Unity 2022.3.62f2c1 / M5 Pro / Metal 真跑）
+
+1. **v2.0.0 会在 Editor 里污染工程资产**。`ApplyQualityLevel` / `SetActive` / `asset.renderScale`
+   改的都是**资产里的序列化字段**，Unity 退出 Play 时会写回磁盘：
+   实测 `Assets/Settings/urp_renderer.asset` 被改动 **88 行**，
+   包括把 `[Engine]GPU Particle`、`ParticleCloudRendererFeature` 的 `m_Active` 改成 0、
+   体积云采样步数降档、`m_RenderScale` 变成 0.85。这跟 v1 被诟病的行为是同一类问题。
+   → 已从 P4 `#98` 取回原文件整份还原（sha256 一致）。
+
+2. **修正**：新增 `MacGPUConfig.allowEditorSerializedMutation`（默认 **false**）。
+   Editor 下只跑纯运行时项（Metal buffer 兜底、日志、报告）；
+   画质封顶 / RenderScale / perObjectShadow / VSync / 相机 HDR / 自适应降档 / MagicaCloth 隔离
+   全部只在 **Player 打包版** 或显式打开该开关时执行。
+
+3. **Metal 丢 draw 的根因在真机上得到证实**：Play 首帧兜底绑定了 9 个名字，
+   其中 `g_VoxelProbeBuffer` 引擎确实从未绑定；整场 `requires a ComputeBuffer` 计数为 **0**
+   （改前 8 月日志里是数百条，Stone/Terrain/Grass/Trunk/Deferred 全在被丢）。
+   同时 `_GrassWorldMatrix` / `_GrassBladeStateMain` 等 global 在相机开始渲染时也是空的。
+
+4. **一次 Editor 闪退的归因**（避免误判成渲染崩）：验证探针在 Play 中直接 `EditorApplication.Exit(0)`，
+   崩溃报告显示 `Triggered by Thread: 6`，栈顶是 `AkSoundEngine → CAkAudioMgr::Perform →
+   JobManager_dispatchMultiple`，主线程在 `exit() → __cxa_finalize_ranges → ~CategorizedAssets`。
+   全报告无任何 Metal / GfxDevice 栈帧 —— 是关闭期 Wwise 音频线程竞态，
+   由"Play 中强行退出"触发，与渲染适配无关。探针已删除。
+
+### 附带修正
+
+- 画质报告去重（`VSync=...` 不再每次维护都追加一条）。
+- "Editor 下跳过"提示只打一次。
+
 ## v2.0.0 - 2026-11-30 - Mac 渲染适配重做（按根因，不整体降级）
 
 ### 背景

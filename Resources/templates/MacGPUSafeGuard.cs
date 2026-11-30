@@ -71,6 +71,7 @@ namespace Performance.MacGPU
         private bool _vgFixInjected;
         private bool _magicaTuned;
         private bool _restored;
+        private bool _editorSkipWarned;
         private float _nextMaintain;
         private readonly List<string> _applyNotes = new List<string>(16);
 
@@ -135,6 +136,13 @@ namespace Performance.MacGPU
             if (now >= _nextMaintain)
             {
                 _nextMaintain = now + 3f;
+                if (!MacQualityProfile.AllowSerializedMutation(config) && !_editorSkipWarned)
+                {
+                    _editorSkipWarned = true;
+                    Log("Editor 下跳过画质封顶 / RenderScale / VSync / 相机 HDR（这些是资产序列化字段，"
+                        + "退出 Play 会被写回 urp_renderer.asset）。纯运行时修复照常启用。"
+                        + "要在 Editor 里也生效：config.allowEditorSerializedMutation = true（会写盘）。");
+                }
                 MacQualityProfile.Apply(config);
             }
 
@@ -169,6 +177,13 @@ namespace Performance.MacGPU
                 Log($"========== Mac 渲染适配 v2 应用（{source}）==========");
                 Log($"Metal={_isMetal} device={SystemInfo.graphicsDeviceName} shaderLevel={SystemInfo.graphicsShaderLevel}");
 
+                if (!MacQualityProfile.AllowSerializedMutation(config) && !_editorSkipWarned)
+                {
+                    _editorSkipWarned = true;
+                    Log("Editor 下跳过画质封顶 / RenderScale / VSync / 相机 HDR（这些是资产序列化字段，"
+                        + "退出 Play 会被写回 urp_renderer.asset）。纯运行时修复照常启用。"
+                        + "要在 Editor 里也生效：config.allowEditorSerializedMutation = true（会写盘）。");
+                }
                 MacQualityProfile.Apply(config);
                 MacMetalBufferGuard.Initialize(config);
                 ApplyVirtualGeometryFix();
@@ -270,7 +285,7 @@ namespace Performance.MacGPU
                 if (config.magicaMaxSimulationCountPerFrame > 0)
                     MagicaManager.SetMaxSimulationCountPerFrame(config.magicaMaxSimulationCountPerFrame);
 
-                if (config.quarantineMagicaCloth)
+                if (config.quarantineMagicaCloth && MacQualityProfile.AllowSerializedMutation(config))
                 {
                     var cloths = FindObjectsOfType<MagicaCloth>(true);
                     int n = 0;
@@ -301,6 +316,10 @@ namespace Performance.MacGPU
             _consecutiveSlowFrames = 0;
 
             if (_adaptiveSteps >= config.maxAdaptiveSteps)
+                return;
+
+            // 降档写的是 URP asset 的序列化字段，Editor 下不许碰（否则退出 Play 会被写盘）
+            if (!MacQualityProfile.AllowSerializedMutation(config))
                 return;
 
             var asset = UniversalRenderPipeline.asset;

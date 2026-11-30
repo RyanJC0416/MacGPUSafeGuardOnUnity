@@ -53,6 +53,9 @@ namespace Performance.MacGPU
             if (cfg == null || !cfg.enableRenderingAdaptation)
                 return;
 
+            if (!AllowSerializedMutation(cfg))
+                return;
+
             if (!s_initialized)
                 BuildTable(cfg);
 
@@ -63,12 +66,28 @@ namespace Performance.MacGPU
         }
 
         /// <summary>
+        /// 画质封顶改的全是**资产里的序列化字段**（feature 的 m_Active / performanceSettings、
+        /// URP asset 的 renderScale、QualitySettings 的 vSyncCount、相机组件）。
+        /// 在 Editor 的 Play 里改这些，Unity 退出 Play 时会把它们写回磁盘资产
+        /// （实测：urp_renderer.asset 被改动 88 行，[Engine]GPU Particle 的 m_Active 变成 0）。
+        /// 所以 Editor 下默认只做纯运行时的事，打包版（Player）才完整生效。
+        /// </summary>
+        public static bool AllowSerializedMutation(MacGPUConfig cfg)
+        {
+            if (!Application.isEditor)
+                return true;
+            return cfg != null && cfg.allowEditorSerializedMutation;
+        }
+
+        /// <summary>
         /// 帧内轻量维护：玩家设置 / 热更脚本可能把档位改回去，发现漂移才重写，
         /// 避免每帧触发 ApplyQualityLevel 内部的 Create()（会重建 RT）。
         /// </summary>
         public static void Maintain(MacGPUConfig cfg, float now)
         {
             if (!s_initialized || cfg == null || !cfg.enableRenderingAdaptation)
+                return;
+            if (!AllowSerializedMutation(cfg))
                 return;
             // 相机是运行时建的，必须每帧兜（写同一个值和"已相同"判断都是无开销的）
             ApplyCameraSettings(cfg);
@@ -305,7 +324,10 @@ namespace Performance.MacGPU
                 if (target > 0 && Application.targetFrameRate != target)
                     Application.targetFrameRate = target;
 
-                s_report.Add($"VSync={QualitySettings.vSyncCount} target={target}");
+                // report 只记一次（Apply/维护会被反复调用，别把同一个值刷几十条）
+                string pace = $"VSync={QualitySettings.vSyncCount} target={target}";
+                if (!s_report.Contains(pace))
+                    s_report.Add(pace);
             }
             catch (Exception e) { LogOnce($"帧率/VSync 设置异常：{e.Message}"); }
         }

@@ -23,6 +23,13 @@ namespace Performance.MacGPU
         [Tooltip("总开关。关闭后本组件除心跳外不干预任何渲染设置。")]
         public bool enableRenderingAdaptation = true;
 
+        [Tooltip("【危险】允许在 Editor 的 Play 里改序列化状态（画质档位 / RenderScale / VSync / 相机 HDR）。\n"
+                 + "默认 false：Editor 下只做纯运行时的事（Metal buffer 兜底、日志、报告），\n"
+                 + "因为 ApplyQualityLevel / SetActive / asset.renderScale 改的都是资产里的序列化字段，\n"
+                 + "Unity 退出 Play 时会把它写回 urp_renderer.asset（实测会改动 88 行，包括把\n"
+                 + "[Engine]GPU Particle 的 m_Active 改成 0）。打包版（Player）不受此限制，始终完整生效。")]
+        public bool allowEditorSerializedMutation = false;
+
         [Tooltip("仅当显存/驱动为 Metal 时生效。Windows/Linux 与 DX 路径完全不动。")]
         public bool enableOnlyOnMetal = true;
 
