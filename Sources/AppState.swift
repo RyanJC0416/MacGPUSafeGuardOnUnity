@@ -35,6 +35,8 @@ final class AppState: ObservableObject {
     @Published var injectorCheckedAt: Date? = nil
     @Published var injectorP4: [String: P4FileState] = [:]   // key = relativePath
     @Published var injectSummary = InjectSummary()
+    @Published var filePatchRows: [FilePatchRow] = []
+    private var allPatches: [FilePatch]? = nil
     @Published var updateStatus: UpdateStatus = .idle
     /// 启动时静默检查失败的原因（不弹红字，仅用于排查/日志）
     @Published var lastSilentUpdateError: String = ""
@@ -293,6 +295,16 @@ final class AppState: ObservableObject {
 
     /// - Parameter withP4: 同时向 P4 核实每个文件是否真的在 CL 里（用户点刷新、注入后、每 ~27 秒）。
     ///   以前只比文件哈希，CL 号直接显示设置里的值——CL 被删了照样显示"已同步 · CL xxx"。
+    /// 补丁定义在 App 包里，运行期不会变，缓存一份即可。
+    nonisolated static func loadPatches() -> [FilePatch] {
+        if let all = patchCache { return all }
+        let all = FilePatcher.loadAll()
+        patchCache = all
+        return all
+    }
+
+    private nonisolated(unsafe) static var patchCache: [FilePatch]? = nil
+
     func refreshInjector(withP4: Bool = true) {
         if busy.contains(.injector) { injectorRefreshPending = true; return }
         busy.insert(.injector)
@@ -320,8 +332,18 @@ final class AppState: ObservableObject {
                     p4Err = err ?? "P4 查询失败"
                 }
             }
-            let summary = AppState.summarize(targets: targets, p4: states, p4Error: p4Err)
+            var summary = AppState.summarize(targets: targets, p4: states, p4Error: p4Err)
+            // 工程自有文件的局部补丁（例如 Perforce 工具的 macOS 兼容）
+            let patches = AppState.loadPatches()
+            var rows: [FilePatchRow] = []
+            for patch in patches {
+                let st = FilePatcher.status(of: patch, projectPath: project)
+                rows.append(FilePatchRow(patch: patch, status: st))
+                if st.isPending { summary.patchesPending += 1 }
+                if case .conflict(let why) = st { summary.patchProblems.append("\(patch.basename)：\(why)") }
+            }
             await MainActor.run {
+                self.filePatchRows = rows
                 self.injectorTargets = targets
                 self.injectorP4 = states
                 self.injectSummary = summary
@@ -365,6 +387,7 @@ final class AppState: ObservableObject {
         let inj = makeInjector(channel: .innerSafe)
         let p4 = makeP4()
         let current = defaultChangelist
+        let project = unityProjectPath
         Task.detached(priority: .userInitiated) {
             // 同事第一次用时没有现成 CL：找一个描述含「Mac 适配」的 pending CL，没有就建一个。
             // 用户已手动选了 CL 就尊重用户选择。
@@ -395,6 +418,13 @@ final class AppState: ObservableObject {
                 await MainActor.run { self.defaultChangelist = picked; self.refreshP4() }
             }
             var results = inj.apply(changelist: picked)
+
+            // 工程自有文件的局部补丁（Perforce 工具的 macOS 兼容等）。
+            // 与注入文件一起放进同一个 CL：只 checkout，不提交。
+            for patch in AppState.loadPatches() {
+                results.append(FilePatcher.apply(patch, projectPath: project, p4: p4, changelist: picked))
+            }
+
             if let note {
                 results.insert(InjectorResult(basename: "(CL)", action: note, ok: !note.contains("失败")), at: 0)
             }

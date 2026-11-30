@@ -60,6 +60,33 @@ namespace Performance.MacGPU
         [Tooltip("抗锯齿（TAA 质量档）：0=低，1=中，2=高，3=极高。Mac 默认 2。TAA 同时承担时域降噪，关掉会让 SSGI/云/雾出噪点。")]
         [Range(0, 3)] public int maxAntiAliasingQuality = 2;
 
+        [Header("体积云")]
+        [Tooltip("Mac/Metal 上整体关闭体积云（VolumetricCloudsSystemRenderFeature.SetActive(false) + 关掉预计算 enable）。\n"
+                 + "原因：World VDB 预计算单帧体素量 = 块数 × node³ × 每体素 8 步三线性 × 云实例数，\n"
+                 + "重地图高档实测 1.26 亿体素/帧，M5 Pro 上一帧 7 分钟不返回，主线程卡死在 WaitForPendingPresent。\n"
+                 + "关掉之后天空不再有体积云，其余渲染不受影响。下面的降档/自适应仅在把这里设为 false 时才有意义。")]
+        public bool disableVolumetricClouds = true;
+
+        [Header("体积云 World VDB 预计算")]
+        [Tooltip("世界体积云分块预计算的档位上限（只改内存里的运行时对象，不写资产）。\n"
+                 + "项目画质表：低档 = 32³ 体素/块、15 块/帧；中档 = 64³、30 块/帧；高档 = 128³、60 块/帧。\n"
+                 + "实测 M5 Pro：高档进大世界地图时一帧要算 1.26 亿体素（每体素 8 步三线性 × 云实例数），\n"
+                 + "主线程卡在 WaitForPendingPresent、GPU 100% 持续数分钟不返回，表现就是\"进游戏卡死\"。\n"
+                 + "0 = 不干预，1 = 低档（默认），2 = 中档。")]
+        [Range(0, 2)] public int cloudPrecomputeTier = 1;
+
+        [Tooltip("按实测帧时自动调「每帧烤几块」。项目的 loadPerFrame 是写死的块数（低 15 / 中 30 / 高 60），\n"
+                 + "但真正决定帧时的是每块体素量 × 云实例数 × 地图云密度：轻地图 60 块只要十几毫秒，\n"
+                 + "重地图 15 块就能顶到几百毫秒。开着它，超预算就减半、持续富余就 +1，下限 1 块/帧。")]
+        public bool cloudAdaptiveLoad = true;
+
+        [Tooltip("云预计算的单帧预算（毫秒）。超过 1.5 倍视为超预算（减半），低于 0.6 倍视为富余（+1）。\n"
+                 + "33 ≈ 60fps 下留两帧的余量。")]
+        [Range(8, 200)] public int cloudFrameBudgetMs = 33;
+
+        [Tooltip("自适应允许的最大块数/帧。低档一块是 32³，8 块约 26 万体素，通常 20ms 以内。")]
+        [Range(1, 60)] public int cloudLoadPerFrameMax = 8;
+
         [Header("分辨率与帧率")]
         [Tooltip("渲染比例上限。1.0 = 不缩放。低于 1 走项目 URP Asset 的上采样滤波器（FSR）。")]
         [Range(0.5f, 1.0f)] public float renderScale = 0.85f;
@@ -75,6 +102,21 @@ namespace Performance.MacGPU
 
         [Tooltip("MSAA。与 TAA 叠加在 Metal 上收益很低且翻倍带宽，默认关。")]
         public bool allowMSAA = false;
+
+        [Header("日志与掉帧诊断")]
+        [Tooltip("重复日志去重：同一内容每秒最多打 1 条，被抑制的条数每 30 秒汇总一行。\n"
+                 + "用途：项目里有每帧刷几百条的 Debug 断言（例如 DataUnion 类型不匹配），实测 514 条/秒、\n"
+                 + "日志 44MB/分钟，光写盘和生成调用栈就把帧率拖垮。去重只影响输出，不影响逻辑。")]
+        public bool dedupeRepeatedLogs = true;
+
+        [Tooltip("同一类日志的最短输出间隔（秒）。默认 1 秒。")]
+        [Range(0.2f, 30f)] public float dedupeWindowSeconds = 1f;
+
+        [Tooltip("记录明显掉帧（单帧超过阈值）。每帧号只记一次，用于定位「突然掉帧」。")]
+        public bool logFrameHitches = true;
+
+        [Tooltip("掉帧判定阈值（毫秒）。")]
+        [Range(50f, 2000f)] public float hitchThresholdMs = 150f;
 
         [Header("Metal 丢 draw 修复（StructuredBuffer 兜底）")]
         [Tooltip("Metal 的已验证行为：shader 声明了 StructuredBuffer，但该槽位没有绑定 buffer，"
@@ -110,6 +152,10 @@ namespace Performance.MacGPU
         [Tooltip("MagicaCloth：v1 默认整段隔离（布料全不模拟）。v2 默认不隔离，只用 MagicaCloth 自带的"
                  + "模拟频率/单帧最多次数限制来削 CPU 尖峰。真遇到布料相关硬崩再打开隔离。")]
         public bool quarantineMagicaCloth = false;
+
+        [Tooltip("Mac 上直接屏蔽 MagicaCloth 模拟（把场景里的 MagicaCloth 组件 enabled=false，只改运行时实例，不碰资产）。\n"
+                 + "布料在 Metal 上出现异常时用这个兜底；每 2 秒补扫一次，处理后续流式生成的角色。")]
+        public bool disableMagicaClothOnMac = true;
 
         [Tooltip("MagicaCloth 全局模拟频率（Hz）。0 = 不改。低于项目设置可显著削主线程尖峰，布料外观变化很小。")]
         public int magicaSimulationFrequency = 0;

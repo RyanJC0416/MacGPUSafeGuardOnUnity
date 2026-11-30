@@ -276,7 +276,8 @@ struct InjectSettings: View {
     private var contentPending: Bool { targets.contains { $0.status == .drift || $0.status == .missing } }
     /// 内容一致但没进 P4，也算"需要处理"：注入的收尾步骤会把它们 add 进 CL
     private var p4Pending: Bool { summary.p4Known && !summary.notInP4.isEmpty }
-    private var pending: Bool { contentPending || p4Pending }
+    private var patchPending: Bool { summary.patchesPending > 0 }
+    private var pending: Bool { contentPending || p4Pending || patchPending }
 
     private var blocker: String? {
         if state.unityProjectPath.isEmpty { return "先在「Unity」里设置工程路径" }
@@ -333,6 +334,26 @@ struct InjectSettings: View {
                     }
                     .padding(.vertical, 6)
                     if idx < targets.count - 1 { Divider() }
+                }
+            }
+
+            if !state.filePatchRows.isEmpty {
+                Divider().padding(.vertical, 2)
+                ForEach(state.filePatchRows) { row in
+                    HStack(spacing: 8) {
+                        Image(systemName: patchIcon(row.status))
+                            .font(.system(size: 12))
+                            .foregroundStyle(patchColor(row.status))
+                            .frame(width: 16)
+                        Text(row.patch.basename)
+                            .font(Theme.mono)
+                        Text("工程脚本补丁")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Pill(text: patchLabel(row.status), color: patchColor(row.status))
+                    }
+                    .padding(.vertical, 6)
                 }
             }
 
@@ -402,9 +423,35 @@ struct InjectSettings: View {
         }
     }
 
+    private func patchIcon(_ s: FilePatchStatus) -> String {
+        switch s {
+        case .applied: return "checkmark.circle.fill"
+        case .pending, .partial: return "square.and.arrow.down"
+        case .conflict: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    private func patchColor(_ s: FilePatchStatus) -> Color {
+        switch s {
+        case .applied: return .green
+        case .pending, .partial: return .orange
+        case .conflict: return .red
+        }
+    }
+
+    private func patchLabel(_ s: FilePatchStatus) -> String {
+        switch s {
+        case .applied: return "已打补丁"
+        case .pending: return "待打补丁"
+        case .partial: return "部分已打"
+        case .conflict: return "锚点冲突"
+        }
+    }
+
     private var buttonTitle: String {
         if contentPending { return "注入到工程" }
         if p4Pending { return "补加到 CL" }
+        if patchPending { return "打工程补丁" }
         return "已是最新"
     }
 

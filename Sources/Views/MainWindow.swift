@@ -127,8 +127,13 @@ struct HeroStatus: View {
 
     private var watchdogOn: Bool { state.watchdogStatus.running }
     private var editorOn: Bool { state.unityProcesses.editorRunning }
-    private var injectOK: Bool { state.injectSummary.contentOK && (state.injectSummary.p4OK || state.injectSummary.p4Error != nil || !state.injectSummary.p4Known) }
+    private var injectOK: Bool {
+        state.injectSummary.contentOK
+            && !patchPending
+            && (state.injectSummary.p4OK || state.injectSummary.p4Error != nil || !state.injectSummary.p4Known)
+    }
     private var notInP4: Bool { state.injectSummary.p4Known && !state.injectSummary.notInP4.isEmpty }
+    private var patchPending: Bool { state.injectSummary.patchesPending > 0 || !state.injectSummary.patchProblems.isEmpty }
 
     private var level: (icon: String, text: String, color: Color, neutral: Bool) {
         if let evt = state.lastKillEvent, Date().timeIntervalSince(evt.date) < 300 {

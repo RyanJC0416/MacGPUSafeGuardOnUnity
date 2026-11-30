@@ -260,6 +260,13 @@ struct InjectStatusPills: View {
                 Pill(text: "内容 \(syncedCount)/\(total) 一致", color: .orange)
             }
             p4Pill
+            if summary.patchesPending > 0 {
+                Pill(text: "\(summary.patchesPending) 个工程补丁待打", color: .orange)
+            }
+            if !summary.patchProblems.isEmpty {
+                Pill(text: "补丁锚点冲突", color: .red)
+                    .help(summary.patchProblems.joined(separator: "\n"))
+            }
         }
     }
 

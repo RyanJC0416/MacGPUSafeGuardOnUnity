@@ -174,9 +174,17 @@ struct InjectSummary: Equatable {
     var mixedCLs: [String] = []        // 分散在多个 CL
     var notInP4: [String] = []         // 没进 P4 的文件名
     var p4Error: String? = nil
+    var patchesPending = 0            // 还没打的工程文件补丁数
+    var patchProblems: [String] = []   // 补丁锚点找不到等
 
     var p4OK: Bool { p4Known && notInP4.isEmpty && mixedCLs.isEmpty && openedCL != nil }
-    var allOK: Bool { contentOK && p4OK }
+    var allOK: Bool { contentOK && p4OK && patchesPending == 0 && patchProblems.isEmpty }
+}
+
+struct FilePatchRow: Identifiable, Equatable {
+    var id: String { patch.id }
+    let patch: FilePatch
+    let status: FilePatchStatus
 }
 
 struct InjectorResult: Identifiable, Hashable {

@@ -36,6 +36,11 @@ cp kill-unity.sh "$APP/Contents/Resources/"
 chmod +x "$APP/Contents/Resources/kill-unity.sh"
 
 # Copy Unity injection templates (runtime GPU safe — flat templates/)
+if [ -d "Resources/patches" ]; then
+  mkdir -p "$APP/Contents/Resources/patches"
+  cp -R Resources/patches/* "$APP/Contents/Resources/patches/"
+fi
+
 if [ -d "Resources/templates" ]; then
   mkdir -p "$APP/Contents/Resources/templates"
   cp -R Resources/templates/* "$APP/Contents/Resources/templates/"
@@ -53,7 +58,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>CFBundleDisplayName</key><string>XYY_Mac_Helper</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>2.3.1</string>
+    <key>CFBundleShortVersionString</key><string>2.7.0</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
