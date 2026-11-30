@@ -41,6 +41,8 @@ final class AppState: ObservableObject {
     @Published var lastPatchApplyResults: [InjectorResult] = []
     @Published var processList: String = ""
     @Published var updateStatus: UpdateStatus = .idle
+    /// 启动时静默检查失败的原因（不弹红字，仅用于排查/日志）
+    @Published var lastSilentUpdateError: String = ""
     @Published var snapshotSizes: SnapshotSizes = SnapshotSizes()
     @Published var lastSnapshotDeleteSummary: String = ""
     @Published var unityTmpSizes: UnityTmpSizes = UnityTmpSizes()
@@ -83,7 +85,8 @@ final class AppState: ObservableObject {
         self.defaultChangelist = d.string(forKey: DefaultsKey.defaultChangelist) ?? ""
         self.p4Password = d.string(forKey: DefaultsKey.p4Password) ?? ""
         startBackgroundRefresh()
-        checkForUpdates()
+        // 启动时静默检查：失败不打扰（上次是 Keychain 里过期的 token 导致一开窗就挂红字）
+        checkForUpdates(interactive: false)
         refreshSnapshotSizes()
     }
 
@@ -449,14 +452,17 @@ final class AppState: ObservableObject {
         }
     }
 
-    func checkForUpdates() {
+    /// - Parameter interactive: 用户主动点的才把失败显示成错误；
+    ///   启动时的后台检查失败就安静地回到 idle，别让人以为 App 坏了。
+    func checkForUpdates(interactive: Bool = true) {
         guard updateStatus != .checking && updateStatus != .downloading(progress: "") && updateStatus != .installing else { return }
         updateStatus = .checking
         Task.detached(priority: .background) {
             let result = await Updater.check()
             await MainActor.run {
                 if let err = result.error {
-                    self.updateStatus = .error(err)
+                    self.updateStatus = interactive ? .error(err) : .idle
+                    if !interactive { self.lastSilentUpdateError = err }
                 } else if result.hasUpdate, let url = result.downloadURL, !url.isEmpty {
                     self.updateStatus = .available(version: result.latestVersion, url: url)
                 } else if result.hasUpdate {

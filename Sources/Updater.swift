@@ -32,29 +32,70 @@ enum Updater {
         return appPath.contains("/AppTranslocation/") || (appPath.contains("/private/var/folders/") && appPath.contains("/T/"))
     }
 
+    /// GitHub token。优先用 `gh auth token`（会随 gh 登录刷新），
+    /// 其次才用 Keychain 里的 internet-password。
+    /// 拿到的一定要校验：Keychain 里可能躺着早就撤销的 ghp_ token，
+    /// 带上去反而让 GitHub 直接重置连接（curl exit 56），比匿名请求更糟。
     private static func githubToken() -> String? {
+        if let token = runCapturing("/opt/homebrew/bin/gh", ["auth", "token"]), isValidToken(token) {
+            return token
+        }
+        if let token = runCapturing("/usr/bin/security",
+                                    ["find-internet-password", "-s", "github.com", "-w"]),
+           isValidToken(token) {
+            return token
+        }
+        return nil
+    }
+
+    private static func isValidToken(_ raw: String) -> Bool {
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard token.count >= 20, token.count <= 255 else { return false }
+        guard !token.contains(" "), !token.contains("\n") else { return false }
+        return token.hasPrefix("ghp_") || token.hasPrefix("gho_") || token.hasPrefix("ghu_")
+            || token.hasPrefix("ghs_") || token.hasPrefix("ghr_") || token.hasPrefix("github_pat_")
+    }
+
+    private static func runCapturing(_ path: String, _ args: [String]) -> String? {
+        guard FileManager.default.isExecutableFile(atPath: path) else { return nil }
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/security")
-        task.arguments = ["find-internet-password", "-s", "github.com", "-w"]
+        task.executableURL = URL(fileURLWithPath: path)
+        task.arguments = args
         let pipe = Pipe()
         task.standardOutput = pipe
         task.standardError = Pipe()
-        try? task.run()
+        do { try task.run() } catch { return nil }
         task.waitUntilExit()
+        guard task.terminationStatus == 0 else { return nil }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(data: data, encoding: .utf8)
     }
 
     static func check() async -> UpdateResult {
         let apiURL = "https://api.github.com/repos/\(repo)/releases/latest"
-        var curlArgs = ["curl", "-sfL", "-H", "Accept: application/vnd.github+json"]
-        if let token = githubToken(), !token.isEmpty {
-            curlArgs += ["-H", "Authorization: token \(token)"]
+
+        // 公开仓库的 release 不需要鉴权。先匿名打（60 次/小时的额度足够这个 App 用），
+        // 只有匿名被 rate limit 时才动用 token —— token 失效会把连接直接打挂（exit 56）。
+        var api = shell(anonymousArgs(apiURL))
+        var unauthorized = api.status == 401 || api.status == 403
+
+        if api.failed, let token = githubToken() {
+            var withToken = ["curl", "-sfL", "-m", "20", "-H", "Accept: application/vnd.github+json",
+                             "-H", "Authorization: token \(token)"]
+            withToken.append(apiURL)
+            let retry = shell(withToken)
+            if !retry.failed {
+                api = retry
+                unauthorized = false
+            }
         }
-        curlArgs.append(apiURL)
-        let api = shell(curlArgs)
+
         guard !api.failed else {
-            return UpdateResult(hasUpdate: false, currentVersion: currentVersion(), latestVersion: "", downloadURL: nil, error: "API error: \(api.errorText)")
+            let reason = unauthorized
+                ? "GitHub 拒绝了当前凭据（token 可能已撤销）"
+                : networkReason(api)
+            return UpdateResult(hasUpdate: false, currentVersion: currentVersion(),
+                                latestVersion: "", downloadURL: nil, error: reason)
         }
         if let msg = extractMessage(from: api.out), msg.lowercased().contains("rate limit") {
             return UpdateResult(hasUpdate: false, currentVersion: currentVersion(), latestVersion: "", downloadURL: nil, error: "GitHub API rate limit exceeded. Retry later.")
@@ -102,9 +143,15 @@ enum Updater {
                 curlArgs.insert(contentsOf: ["-H", "Authorization: token \(token)"], at: 1)
             }
 
-            let dl = shell(curlArgs)
+            var dl = shell(curlArgs)
+            if dl.failed, curlArgs.contains("-H") {
+                // gitHub 拒绝 token 时退回匿名下载
+                let anonymous = curlArgs.filter { !$0.hasPrefix("Authorization:") && $0 != "-H" }
+                let retry = shell(anonymous)
+                if !retry.failed { dl = retry }
+            }
             if dl.failed {
-                lastError = "Download failed (attempt \(attempt)/3): \(dl.errorText)"
+                lastError = "Download failed (attempt \(attempt)/3): \(networkReason(dl))"
                 continue
             }
 
@@ -271,6 +318,25 @@ enum Updater {
             let o = out.trimmingCharacters(in: .whitespacesAndNewlines)
             if !o.isEmpty { return o }
             return "exit \(status)"
+        }
+    }
+
+    private static func anonymousArgs(_ url: String) -> [String] {
+        ["curl", "-sfL", "-m", "20", "-H", "Accept: application/vnd.github+json", url]
+    }
+
+    /// 把 curl 退出码翻成人话，别再让 UI 显示 "exit 56"。
+    private static func networkReason(_ r: ShellResult) -> String {
+        let text = r.errorText
+        if !text.isEmpty, !text.hasPrefix("exit ") { return text }
+        switch r.status {
+        case 6:  return "DNS 解析失败/无法解析 api.github.com"
+        case 7:  return "连不上 GitHub（网络被拦截或断网）"
+        case 28: return "请求 GitHub 超时"
+        case 35: return "TLS 握手失败（可能被中间人拦截）"
+        case 56: return "与 GitHub 的连接被重置（网络被拦截或代理异常）"
+        case 22: return "GitHub 返回了错误状态（无 release 或地址失效）"
+        default: return "网络请求失败（curl \(r.status)）"
         }
     }
 

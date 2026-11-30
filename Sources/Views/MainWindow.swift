@@ -45,8 +45,18 @@ struct MainWindow: View {
                 Text("GpuSafeGuard")
                     .font(.title2)
                     .bold()
+                Text("v\(Updater.currentVersion())")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
                 Spacer()
                 UpdateBadge()
+                Button {
+                    state.checkForUpdates()
+                } label: {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(.borderless)
+                .help("Check for Updates")
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -120,13 +130,16 @@ struct MainWindow: View {
                     .foregroundColor(.secondary)
             }
         case .error(let msg):
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundColor(.orange)
                 Text(msg)
                     .font(.caption)
                     .foregroundColor(.orange)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .help(msg)
+                Button("Retry") { state.checkForUpdates() }
+                    .controlSize(.small)
             }
         default:
             EmptyView()

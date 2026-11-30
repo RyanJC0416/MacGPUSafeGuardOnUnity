@@ -242,6 +242,21 @@ struct SettingsWindow: View {
 
                         Divider()
 
+                        injectorChannelSection(
+                            title: "3. SceneGuard Tools (diagnostics)",
+                            subtitle: "Optional trace / disable-feature helpers. Separate apply channel.",
+                            targets: state.sceneGuardToolsTargets,
+                            results: state.lastSceneGuardToolsApplyResults,
+                            applyLabel: "Apply SceneGuard tools",
+                            onApply: { state.applySceneGuardTools() },
+                            onRecheck: { state.refreshSceneGuardTools() },
+                            canApply: canApplySceneGuardTools(),
+                            disabledReason: applySceneGuardToolsDisabledReason(),
+                            showBasenameOnly: false
+                        )
+
+                        Divider()
+
                         // 4. 工程自有文件补丁：只 checkout（p4 edit），不 submit / add。
                         Text("4. Project Patches (existing files)").font(.headline)
                         Text("改工程自有文件（例如引擎包里的 .hlsl）时走这里：补丁以带标记的块注入，可重复执行、可回滚；P4 只做 checkout。")
@@ -299,19 +314,6 @@ struct SettingsWindow: View {
                         }
 
                         Divider()
-
-                        injectorChannelSection(
-                            title: "3. SceneGuard Tools (diagnostics)",
-                            subtitle: "Optional trace / disable-feature helpers. Separate apply channel.",
-                            targets: state.sceneGuardToolsTargets,
-                            results: state.lastSceneGuardToolsApplyResults,
-                            applyLabel: "Apply SceneGuard tools",
-                            onApply: { state.applySceneGuardTools() },
-                            onRecheck: { state.refreshSceneGuardTools() },
-                            canApply: canApplySceneGuardTools(),
-                            disabledReason: applySceneGuardToolsDisabledReason(),
-                            showBasenameOnly: false
-                        )
                     }
                     .padding(12)
                     .background(Color(NSColor.controlBackgroundColor))

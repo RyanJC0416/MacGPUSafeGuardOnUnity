@@ -1,5 +1,42 @@
 # MacGPUSafeGuard Changelog
 
+## v2.0.3 - 2026-11-30 - 更新检查不再被过期 token 打挂；Settings 段序修正
+
+### 实测到的问题
+
+1. 一开窗口就挂一条红字 `API error: exit 56`。
+   原因：`githubToken()` 从 Keychain 读 `github.com` 的 internet-password，
+   那是个**早已撤销的 ghp_ token**（实测 401）。带上它反而让 GitHub 直接重置连接，
+   比匿名请求更糟 —— 而公开仓库的 release 根本不需要鉴权。
+2. Settings 里 **4. Project Patches 被插到了 3. SceneGuard Tools 前面**。
+3. README 写 `watchdog.sh --start`，脚本只认 `start`。
+
+### 改动
+
+- `Updater.githubToken()`：优先 `gh auth token`（跟随 gh 登录刷新），
+  其次 Keychain；两者都要过格式校验（前缀/长度/无空白），过期 token 直接丢弃。
+- `Updater.check()`：**先匿名请求**，只有失败且拿到有效 token 才重试带鉴权；
+  401/403 单独给"凭据被拒"的提示。
+- 错误文案人话化：curl 6/7/28/35/56/22 分别翻译成 DNS/连不上/超时/TLS/连接重置/HTTP 错误，
+  不再把 `exit 56` 甩给用户。
+- 启动时的检查失败**静默**（`.idle`），只在用户主动点检查时显示错误；
+  标题栏加 "Check for Updates" 按钮，错误态带 Retry。
+- Settings 段序改回 1 → 2 → 3 → 4。
+- `watchdog.sh.tmpl` 支持 `--start/--stop/--status`，与 README 一致。
+
+- `Watchdog.status()` 改为**以 pid 文件 + kill(0) 为准**：从 LaunchServices（双击/`open`）启动时
+  子进程 stdout 有时拿不到，之前会把状态误显示成 `(no output)`；脚本输出只作为兜底。
+
+### 验证
+
+- watchdog 全链路实跑：`start → pid=16421 → status running=true → stop → running=false`。
+- `Watchdog.status()` 在 `open` 启动与终端启动两种方式下都返回 `watchdog not running`。
+- `Updater.check()` 实跑：无错误，解析到 latest release 与 zip 下载地址。
+- `Updater.download()` 实跑：663KB zip 正常下载并解压出 `GpuSafeGuard.app`。
+- `watchdog.sh --status` / `status` 两种写法都返回 `watchdog not running`。
+- `P4Manager.readEnv()` / `listPendingChangelists()` 实跑：识别 1 个 pending CL（203484 ★）。
+- Settings 离屏渲染：段序 1/2/3/4 正确，无裁切。
+
 ## v2.0.2 - 2026-11-30 - 注入物必须进 P4（否则一次同步就没了）+ 清理历史死 CL
 
 ### 为什么必须 checkout

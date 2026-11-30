@@ -523,7 +523,15 @@ status_watchdog() {
   echo 'watchdog not running'
 }
 
-case "${1:-start}" in
+# 参数归一化：兼容 README 里的 --start / --stop / --status（老文档写法）
+CMD="${1:-start}"
+case "$CMD" in
+  --start) CMD=start ;;
+  --stop)  CMD=stop ;;
+  --status) CMD=status ;;
+esac
+
+case "$CMD" in
   start)
     start_watchdog
     ;;
@@ -537,7 +545,7 @@ case "${1:-start}" in
     monitor_loop
     ;;
   *)
-    echo "usage: $0 {start|stop|status|run}"
+    echo "usage: $0 {start|stop|status|run}  (also --start/--stop/--status)"
     exit 1
     ;;
 esac

@@ -26,23 +26,42 @@ enum Watchdog {
         Shell.bash(AppPaths.watchdogScript.path, args: ["stop"])
     }
 
+    /// watchdog 的活跃状态以 **pid 文件**为准，不依赖 shell 的 stdout。
+    /// 从 LaunchServices（双击 / open）启动时，子进程 stdout 有时拿不到，
+    /// 之前就会把"没输出"误显示成状态未知。pid 文件 + kill(0) 是权威的。
+    static let pidFile = AppPaths.watchdogBaseDir.appendingPathComponent("watchdog.pid")
+
     static func status() -> WatchdogStatus {
+        let filePID = readPIDFile()
+        if let filePID, processIsAlive(filePID) {
+            return WatchdogStatus(running: true, pid: filePID, raw: "watchdog running: pid=\(filePID)")
+        }
+
+        // 脚本没装过时给明确提示（而不是空白）
         guard FileManager.default.fileExists(atPath: AppPaths.watchdogScript.path) else {
             return WatchdogStatus(running: false, pid: nil, raw: "(script not initialized)")
         }
+
+        // 再问一次脚本（兼容 pid 文件被清掉但进程还活着的情况），拿不到就当未运行
         let r = Shell.bash(AppPaths.watchdogScript.path, args: ["status"])
         let raw = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        var pid: Int? = nil
-        var running = false
-        if raw.contains("watchdog running") {
-            running = true
-            if let range = raw.range(of: "pid=") {
-                let after = raw[range.upperBound...]
-                let digits = after.prefix { $0.isNumber }
-                pid = Int(digits)
+        if raw.contains("watchdog running"), let range = raw.range(of: "pid=") {
+            let digits = raw[range.upperBound...].prefix { $0.isNumber }
+            if let pid = Int(digits) {
+                return WatchdogStatus(running: true, pid: pid, raw: raw)
             }
         }
-        return WatchdogStatus(running: running, pid: pid, raw: raw.isEmpty ? "(no output)" : raw)
+        return WatchdogStatus(running: false, pid: nil, raw: raw.isEmpty ? "watchdog not running" : raw)
+    }
+
+    private static func readPIDFile() -> Int? {
+        guard let text = try? String(contentsOf: pidFile, encoding: .utf8) else { return nil }
+        return Int(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private static func processIsAlive(_ pid: Int) -> Bool {
+        guard pid > 0 else { return false }
+        return kill(pid_t(pid), 0) == 0 || errno == EPERM
     }
 
     static func tailLog(lines: Int = 50) -> String {
