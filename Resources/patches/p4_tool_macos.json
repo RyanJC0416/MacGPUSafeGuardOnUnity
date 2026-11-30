@@ -48,5 +48,15 @@
     "replace": "        public int Int()\n        {\n            // 多值属性（_type=obj）按单值读第一个，见下方 Long()\n            if (_type == E_DATA.obj)\n                return (int)Long();\n            _check_get_type(E_DATA.i32);\n            return (int)_i64;\n        }\n\n        public long Long()\n        {\n            // 兼容多值属性：SvrAttrConvert 把服务器下发的多值 trait 存成 List<long>（_type=obj），\n            // 而 level / death_state 的读取方仍按 Long() 取单值。原实现会直接读 _i64，\n            // 但 obj 存在 offset 16、_i64 在 offset 4，那个字段压根没被写过 —— 读到的是残留数据，\n            // 同时每帧刷一条“类型不匹配”的断言（实测 514 条/秒）。\n            // 这里按“单值属性取第一个元素”处理，取不到就返回 0。\n            if (_type == E_DATA.obj)\n            {\n                if (_obj is System.Collections.Generic.List<long> list)\n                    return list.Count > 0 ? list[0] : 0L;\n                if (_obj is long boxed_long) return boxed_long;\n                if (_obj is int boxed_int) return boxed_int;\n                if (_obj is ulong boxed_ulong) return (long)boxed_ulong;\n                return 0L;\n            }\n            _check_get_type(E_DATA.i64);\n            return _i64;\n        }"
    }
   ]
+ },
+ {
+  "id": "cutscene-video-macos",
+  "relativePath": "Assets/Packages/GameSystems/Summer.Cutscene/Runtime/winSNewCode/VideoGroupContrast.cs",
+  "rules": [
+   {
+    "find": "            if (Application.platform != RuntimePlatform.WindowsEditor && Application.platform != RuntimePlatform.WindowsPlayer)\n            {\n                Debug.LogError(\"Cutscene 视频模块当前只支持 Windows。\", this);\n                prepared?.Invoke(false);\n                return null;\n            }",
+    "replace": "            // [XYY_Mac_Helper] 原来这里硬性限制「只支持 Windows」。\n            // 但底层是 Unity 的 VideoPlayer + RenderTexture（见 CutsceneVideoSession），本来就是跨平台的，\n            // macOS 走 AVFoundation 解码，实测可播。这里放开平台限制，其它逻辑不动。\n"
+   }
+  ]
  }
 ]
