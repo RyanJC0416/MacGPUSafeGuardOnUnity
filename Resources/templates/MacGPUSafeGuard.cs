@@ -353,6 +353,7 @@ namespace Performance.MacGPU
                 MacQualityProfile.Apply(config);
                 MacMetalBufferGuard.Initialize(config);
                 ApplyVirtualGeometryFix();
+                ApplyTextureStreaming();
                 ApplyMagicaTuning();
 
                 _applied = true;
@@ -439,6 +440,32 @@ namespace Performance.MacGPU
         /// v2 默认保留模拟，只用官方 API 限频率/单帧次数削 CPU 尖峰。
         /// 隔离只在 config.quarantineMagicaCloth 打开时做（真遇到布料硬崩再用）。
         /// </summary>
+        // ── 贴图 Mip 流式加载 ──────────────────────────────────────────────
+        // 实测（M5 Pro / 大世界 / Play 180s）：开着 54.3fps、150ms 以上卡顿 57 次；
+        // 关掉 260.3fps、卡顿 4 次。sample 显示渲染线程在 UnityGfxDeviceWorker 上做纹理上传
+        // （agxsTwiddleAddressCommon 占 5% 采样），边跑边传 → 一阵一阵卡。
+        // 只改运行时 QualitySettings，不碰资产；退出 Play 随进程结束自然还原。
+        private void ApplyTextureStreaming()
+        {
+            if (!config.disableTextureStreamingOnMac)
+                return;
+            try
+            {
+                bool was = QualitySettings.streamingMipmapsActive;
+                if (was)
+                    QualitySettings.streamingMipmapsActive = false;
+                if (config.textureStreamingBudgetMB > 0)
+                    QualitySettings.streamingMipmapsMemoryBudget = config.textureStreamingBudgetMB;
+                if (was)
+                    Log($"关闭贴图 Mip 流式加载（budget → {QualitySettings.streamingMipmapsMemoryBudget}MB）："
+                        + "Mac 上渲染线程的纹理上传是周期性掉帧的主因。");
+            }
+            catch (Exception e)
+            {
+                Log($"设置贴图流式加载失败：{e.Message}");
+            }
+        }
+
         private float _nextMagicaScan;
         private float _magicaScanInterval = 3f;
 

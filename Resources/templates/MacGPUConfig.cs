@@ -103,6 +103,17 @@ namespace Performance.MacGPU
         [Tooltip("MSAA。与 TAA 叠加在 Metal 上收益很低且翻倍带宽，默认关。")]
         public bool allowMSAA = false;
 
+        [Header("贴图流式加载（Mip Streaming）")]
+        [Tooltip("Mac 上关闭贴图 Mip 流式加载。实测（M5 Pro，大世界地图，Play 180 秒）：\n"
+                 + "开着 = 平均 54.3fps、150ms 以上卡顿 57 次；关掉 = 260.3fps、卡顿 4 次。\n"
+                 + "原因是渲染线程一直在做纹理上传（sample 里 UnityGfxDeviceWorker 上的\n"
+                 + "agxsTwiddleAddressCommon 占 5% 采样），边跑边传就一阵一阵卡。\n"
+                 + "代价：贴图常驻显存变大（本项目贴图量大，注意显存占用）。只改运行时设置，退出 Play 自动还原。")]
+        public bool disableTextureStreamingOnMac = true;
+
+        [Tooltip("关闭流式加载后仍会设置一次预算（MB）。0 = 不动。")]
+        [Range(0, 4096)] public int textureStreamingBudgetMB = 1024;
+
         [Header("日志与掉帧诊断")]
         [Tooltip("重复日志去重：同一内容每秒最多打 1 条，被抑制的条数每 30 秒汇总一行。\n"
                  + "用途：项目里有每帧刷几百条的 Debug 断言（例如 DataUnion 类型不匹配），实测 514 条/秒、\n"
