@@ -10,6 +10,8 @@ enum Watchdog {
             .replacingOccurrences(of: "@@PROJECT_PATH@@", with: unityProjectPath)
             .replacingOccurrences(of: "@@UNITY_BIN@@", with: unityEditorBinary)
             .replacingOccurrences(of: "@@BASE_DIR@@", with: AppPaths.watchdogBaseDir.path)
+            .replacingOccurrences(of: "@@PINFO_BIN@@",
+                                  with: Bundle.main.url(forResource: "xyy-pinfo", withExtension: nil)?.path ?? "")
         try FileManager.default.createDirectory(at: AppPaths.watchdogBaseDir, withIntermediateDirectories: true)
         try script.write(to: AppPaths.watchdogScript, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes(

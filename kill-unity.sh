@@ -19,10 +19,10 @@ set -u
 EDITOR_PATTERN='Unity\.app/Contents/MacOS/Unity'
 HUB_PATTERN='Unity Hub\.app'
 UNITY_LOG="${HOME}/Library/Logs/Unity/Editor.log"
-SNAPSHOT_BASE="${HOME}/Library/Application Support/MacGPUSafeGuard/snapshots"
-WATCHDOG_LOG="${HOME}/Library/Application Support/MacGPUSafeGuard/watchdog/watchdog.log"
-HEARTBEAT_PATH="${HOME}/Library/Application Support/MacGPUSafeGuard/heartbeat"
-COMPILING_PATH="${HOME}/Library/Application Support/MacGPUSafeGuard/compiling"
+SNAPSHOT_BASE="${HOME}/Library/Application Support/XYY_Mac_Helper/snapshots"
+WATCHDOG_LOG="${HOME}/Library/Application Support/XYY_Mac_Helper/watchdog/watchdog.log"
+HEARTBEAT_PATH="${HOME}/Library/Application Support/XYY_Mac_Helper/heartbeat"
+COMPILING_PATH="${HOME}/Library/Application Support/XYY_Mac_Helper/compiling"
 
 # Performance tuning
 SAMPLE_DURATION=1  # reduced from 5 to 1 second
@@ -47,7 +47,7 @@ list_pids() {
         return 1
     fi
     printf '  %s:\n' "$label"
-    ps -o pid=,comm= -p $pids | sed 's/^/    /'
+    pgrep -fl "$pattern" | sed 's/^/    /'
     return 0
 }
 
@@ -90,7 +90,7 @@ save_snapshot() {
             echo "heartbeat=missing"
         fi
         echo '--- ps ---'
-        ps -p "$pid" -o pid,ppid,stat,%cpu,etime,command || true
+        pgrep -fl . 2>/dev/null | grep "^$pid " || true
     } > "${dir}/summary.txt"
 
     # Slow operations: run in background subprocess

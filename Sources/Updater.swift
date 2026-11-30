@@ -20,7 +20,7 @@ struct UpdateResult {
 }
 
 enum Updater {
-    static let repo = "RyanJC0416/MacGPUSafeGuardOnUnity"
+    static let repo = "RyanJC0416/XYY_Mac_Helper"
     static let assetName = "XYY_Mac_Helper.app.zip"
 
     static func currentVersion() -> String {
@@ -120,8 +120,7 @@ enum Updater {
     }
 
     static func download(version: String, url: String) async -> String? {
-        let updatesDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/MacGPUSafeGuard/updates")
+        let updatesDir = AppPaths.supportDir.appendingPathComponent("updates")
         try? FileManager.default.createDirectory(at: updatesDir, withIntermediateDirectories: true)
 
         let zipPath = updatesDir.appendingPathComponent("XYY_Mac_Helper_\(version).zip").path
@@ -202,8 +201,7 @@ enum Updater {
         }
         
         let appDir = (appPath as NSString).deletingLastPathComponent
-        let updatesDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/MacGPUSafeGuard/updates")
+        let updatesDir = AppPaths.supportDir.appendingPathComponent("updates")
         let extractDir = updatesDir.appendingPathComponent("XYY_Mac_Helper_\(version)").path
 
         let script = """
@@ -215,7 +213,9 @@ enum Updater {
 
         APP="\(appPath.replacingOccurrences(of: "\"", with: "\\\""))"
         APPDIR="\(appDir.replacingOccurrences(of: "\"", with: "\\\""))"
-        NEWAPP="\(extractDir.replacingOccurrences(of: "\"", with: "\\\""))/GpuSafeGuard.app"
+        NEWAPP="\(extractDir.replacingOccurrences(of: "\"", with: "\\\""))/XYY_Mac_Helper.app"
+        # 新包里的 app 名可能与当前不同（例如从 GpuSafeGuard.app 升上来），装到 NEWAPP 同名位置并打开它
+        TARGET="$APPDIR/$(basename "$NEWAPP")"
 
         # Remove any stale backup
         rm -rf "$APP.old"
@@ -227,6 +227,7 @@ enum Updater {
         fi
 
         # Copy new app
+        rm -rf "$TARGET"
         if ! cp -R "$NEWAPP" "$APPDIR/"; then
             echo "ERROR: cp -R failed"
             # Try to restore old app
@@ -235,10 +236,10 @@ enum Updater {
         fi
 
         # Remove quarantine
-        xattr -cr "$APP"
+        xattr -cr "$TARGET"
 
         # Open new app
-        if ! open "$APP"; then
+        if ! open "$TARGET"; then
             echo "ERROR: open failed"
             exit 1
         fi

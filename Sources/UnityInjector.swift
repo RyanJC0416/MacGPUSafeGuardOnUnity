@@ -101,7 +101,7 @@ struct UnityInjector {
             let targetURL = projectURL.appendingPathComponent(t.relativePath)
             switch t.status {
             case .inSync:
-                results.append(InjectorResult(basename: t.basename, action: "skipped (in sync)", ok: true))
+                results.append(InjectorResult(basename: t.basename, action: "一致，跳过", ok: true))
             case .templateMissing:
                 results.append(InjectorResult(basename: t.basename, action: "ERROR: bundled template not found", ok: false))
             case .missing:
@@ -130,8 +130,8 @@ struct UnityInjector {
                     }
 
                     if failures.isEmpty {
-                        let detail = opened.isEmpty ? "" : " + p4 add [\(opened.joined(separator: ", "))]"
-                        results.append(InjectorResult(basename: t.basename, action: "wrote\(detail)", ok: true))
+                        let detail = opened.isEmpty ? "" : " + p4 add（\(opened.joined(separator: ", "))）"
+                        results.append(InjectorResult(basename: t.basename, action: "已写入\(detail)", ok: true))
                     } else {
                         results.append(InjectorResult(
                             basename: t.basename,
@@ -158,7 +158,7 @@ struct UnityInjector {
                     try data.write(to: targetURL, options: .atomic)
                     results.append(InjectorResult(
                         basename: t.basename,
-                        action: tracked ? "p4 edit ok + content overwritten" : "wrote (untracked, not added to P4)",
+                        action: tracked ? "p4 edit + 覆盖" : "已覆盖（文件已在 CL 中 opened for add）",
                         ok: true
                     ))
                 } catch {
@@ -176,7 +176,9 @@ struct UnityInjector {
                     guard FileManager.default.fileExists(atPath: path) else { continue }
                     if p4.isTracked(file: path) { continue }
                     let r = p4.add(file: path, changelist: changelist)
-                    if r.ok || Self.isAlreadyOpened(r) {
+                    let text = r.stdout + r.stderr
+                    // "currently opened for add" = 之前就在 CL 里，不算新增
+                    if r.ok && !text.contains("currently opened") {
                         opened.append((path as NSString).lastPathComponent)
                     }
                 }
@@ -185,7 +187,7 @@ struct UnityInjector {
                 let unique = Array(Set(opened)).sorted()
                 results.append(InjectorResult(
                     basename: "(p4)",
-                    action: "opened for add: " + unique.joined(separator: ", "),
+                    action: "新加入 CL：" + unique.joined(separator: ", "),
                     ok: true
                 ))
             }

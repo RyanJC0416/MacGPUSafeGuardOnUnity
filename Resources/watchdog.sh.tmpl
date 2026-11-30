@@ -13,10 +13,10 @@ SAMPLE_SECONDS=1
 REPEAT_THRESHOLD=3
 STAGNANT_THRESHOLD=5
 KILL_GRACE_SECONDS=5
-PLAYMODE_FLAG="$HOME/Library/Application Support/MacGPUSafeGuard/in_playmode"
-HEARTBEAT_PATH="$HOME/Library/Application Support/MacGPUSafeGuard/heartbeat"
-COMPILING_PATH="$HOME/Library/Application Support/MacGPUSafeGuard/compiling"
-PLAYMODE_STATE_PATH="$HOME/Library/Application Support/MacGPUSafeGuard/playmode_state"
+PLAYMODE_FLAG="$HOME/Library/Application Support/XYY_Mac_Helper/in_playmode"
+HEARTBEAT_PATH="$HOME/Library/Application Support/XYY_Mac_Helper/heartbeat"
+COMPILING_PATH="$HOME/Library/Application Support/XYY_Mac_Helper/compiling"
+PLAYMODE_STATE_PATH="$HOME/Library/Application Support/XYY_Mac_Helper/playmode_state"
 
 # canonicalize project path so command-line filter survives symlinks/trailing slashes
 if command -v realpath >/dev/null 2>&1 && [ -e "$PROJECT_PATH" ]; then
@@ -48,7 +48,7 @@ find_unity_pid() {
     if [ -z "$found_pid" ]; then
       read -r found_pid rest <<<"$line"
     fi
-  done < <(ps -axo pid=,command=)
+  done < <(pgrep -fl "$UNITY_BIN" 2>/dev/null)
 
   printf '%s\n' "$found_pid"
 }
@@ -146,8 +146,15 @@ extract_signature() {
   ' "$sample_file" 2>/dev/null
 }
 
+# 不用 ps / top：它们是 setuid/restricted 二进制，从受限宿主派生时会被拒（Operation not permitted），
+# 拿到空串就永远判不成"冻结"。xyy-pinfo 走 proc_pidinfo，同用户可查。
+PINFO_BIN="@@PINFO_BIN@@"
 cpu_time_of() {
-  ps -p "$1" -o time= 2>/dev/null | tr -d ' ' || echo ''
+  if [ -x "$PINFO_BIN" ]; then
+    "$PINFO_BIN" "$1" 2>/dev/null || echo ''
+  else
+    ps -p "$1" -o time= 2>/dev/null | tr -d ' ' || echo ''
+  fi
 }
 
 heartbeat_stale_seconds() {
@@ -266,7 +273,7 @@ snapshot_and_kill() {
       echo "heartbeat=missing"
     fi
     echo '--- ps ---'
-    ps -p "$pid" -o pid,ppid,stat,%cpu,etime,command || true
+    pgrep -fl "$UNITY_BIN" 2>/dev/null | grep "^$pid " || true
     echo '--- top blocked call chain (first 8 frames) ---'
     printf '%s\n' "$top_stack"
     echo '--- recent MacGPUSafeGuard ---'

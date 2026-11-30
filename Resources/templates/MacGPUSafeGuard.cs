@@ -75,7 +75,9 @@ namespace Performance.MacGPU
         private float _nextMaintain;
         private readonly List<string> _applyNotes = new List<string>(16);
 
-        private const string C_STATE_DIR = "MacGPUSafeGuard";
+        // 与 XYY_Mac_Helper.app 的数据目录一致：心跳 / playmode 状态 / apply 报告都写这里，
+        // watchdog 从这里读心跳。改名后三方必须同一个目录，否则 watchdog 读不到心跳。
+        private const string C_STATE_DIR = "XYY_Mac_Helper";
 
         // ── 生命周期 ─────────────────────────────────────────────────────────
 

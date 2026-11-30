@@ -1,4 +1,36 @@
-# MacGPUSafeGuard Changelog
+# XYY_Mac_Helper Changelog
+
+## v2.2.0 - 2026-11-30 - UI/UX 重做；修复卡死监控在受限宿主下失效
+
+### 新界面
+
+- **主窗口 = 仪表盘**：顶部一句话总状态（受保护 / Unity 在跑但监控没开 / 脚本需要重新注入 /
+  刚拦下一次卡死），下面两张并排卡片「卡死监控」「Unity 进程」，再是「Mac 渲染适配」摘要
+  （一眼看到保留了什么、丢了什么），最后是日志台。
+- **Unity 进程卡**：结构化显示 Editor / Hub / 导入进程（pid + 工程名），不再是 ps 原文 dump；
+  结束按钮为红色描边小按钮 + **二次确认**，以前一点就杀。
+- **日志台**：时间戳淡显（去掉年份），kill 标红、启停用强调色，"edit mode, skip" 这种正常行为降为灰色；
+  manual kill 的多 pid 续行合并为一行；自动滚到最新；复制 / 在 Finder 中显示。
+- **设置 = 侧边栏五组**：渲染适配 / Unity / Perforce / 清理 / 关于与更新，需要处理的分组带小点。
+  注入列表每个文件带用途说明与状态标签（一致 / 有差异 / 未注入）；清理页大号字显示可回收体积，
+  删除全部需确认。
+- 菜单栏菜单中文化；用 tag 而不是标题查找菜单项（以前标题变成 "Checking…" 后就找不到了）；
+  菜单里结束进程也有确认框，无 Unity 运行时自动置灰。
+- 统一设计令牌（`Design.swift`）：卡片、状态点、Pill、危险按钮、键值行；浅/深色都验证过。
+
+### 改 UI 过程中挖出的真问题
+
+1. **卡死监控实际不会触发**：watchdog 用 `ps -axo` 找 Unity、用 `ps -o time=` 读 CPU 时间。
+   `/bin/ps`、`/usr/bin/top` 是 setuid/restricted 二进制，从受限宿主派生时被拒
+   （日志里一直有 `/bin/ps: Operation not permitted`）→ 找不到 pid、CPU 时间为空 → 永远判不成冻结。
+   修复：进程查找改 `pgrep -fl`；CPU 时间用新打进包的 `xyy-pinfo`（`proc_pidinfo`，同用户可查）。
+   实测：找到 pid 90538（正确排除导入进程），CPU 时间 2 秒内在增长。
+2. **改名后心跳路径断了**：watchdog/kill 脚本与 Unity 里的 `MacGPUSafeGuard.cs` 还写死
+   `~/Library/Application Support/MacGPUSafeGuard/heartbeat`，App 数据目录已迁到 `XYY_Mac_Helper`。
+   三方统一到新目录。
+3. **快照清理显示 0**：`SnapshotManager` 硬编码旧目录；实际有 264MB。改为跟随 `AppPaths`。
+4. **自动更新装不上**：安装脚本还在找 `GpuSafeGuard.app`，更新缓存也写旧目录。已改。
+5. 注入结果文案：之前把"已在 CL 中"误报成"untracked, not added to P4"，并把已打开的文件也列为新加入。
 
 ## v2.1.0 - 2026-11-30 - 改名为 XYY_Mac_Helper；砍掉 SceneGuard 三条通道
 

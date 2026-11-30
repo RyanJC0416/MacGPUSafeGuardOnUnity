@@ -141,7 +141,7 @@ namespace Performance.MacGPU
         public bool verboseLog = true;
 
         [Tooltip("Play 时写一份一次性汇总（生效档位、被兜底的 buffer、丢掉的 feature）到 "
-                 + "~/Library/Application Support/MacGPUSafeGuard/last_apply.txt，方便事后对账。")]
+                 + "~/Library/Application Support/XYY_Mac_Helper/last_apply.txt，方便事后对账。")]
         public bool writeApplyReport = true;
     }
 }

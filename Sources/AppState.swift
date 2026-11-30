@@ -4,7 +4,6 @@ import SwiftUI
 enum BusyKind: String, Hashable, Sendable {
     case watchdog, p4
     case injector, apply
-    case patchesPlaceholderRemoved
 }
 
 @MainActor
@@ -32,6 +31,7 @@ final class AppState: ObservableObject {
     @Published var injectorTargets: [InjectorTarget] = UnityInjector.innerSafeSpecs
     @Published var lastApplyResults: [InjectorResult] = []
     @Published var processList: String = ""
+    @Published var unityProcesses: UnityProcessSnapshot = UnityProcessSnapshot()
     @Published var updateStatus: UpdateStatus = .idle
     /// 启动时静默检查失败的原因（不弹红字，仅用于排查/日志）
     @Published var lastSilentUpdateError: String = ""
@@ -193,6 +193,11 @@ final class AppState: ObservableObject {
     func killUnityEditor() {
         Task.detached(priority: .userInitiated) {
             _ = KillTool.killEditor()
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            await MainActor.run {
+                self.refreshProcessList()
+                self.refreshWatchdog()
+            }
         }
     }
 
@@ -207,10 +212,9 @@ final class AppState: ObservableObject {
 
     func refreshProcessList() {
         Task.detached(priority: .userInitiated) {
-            let r = KillTool.list()
-            let output = r.stdout.isEmpty ? (r.stderr.isEmpty ? "(no output)" : r.stderr) : r.stdout
+            let snap = UnityProcessScanner.scan()
             await MainActor.run {
-                self.processList = output
+                if snap != self.unityProcesses { self.unityProcesses = snap }
             }
         }
     }
@@ -388,9 +392,9 @@ final class AppState: ObservableObject {
             await MainActor.run {
                 let mb = Double(result.freedBytes) / 1024 / 1024
                 if let err = result.error {
-                    self.lastUnityTmpDeleteSummary = "Deleted \(result.deletedCount) files (\(String(format: "%.1f", mb)) MB); last error: \(err)"
+                    self.lastUnityTmpDeleteSummary = "删除 \(result.deletedCount) 个文件（\(String(format: "%.1f", mb)) MB）；最后一个错误：\(err)"
                 } else {
-                    self.lastUnityTmpDeleteSummary = "Deleted \(result.deletedCount) files, freed \(String(format: "%.1f", mb)) MB"
+                    self.lastUnityTmpDeleteSummary = "删除 \(result.deletedCount) 个文件，释放 \(String(format: "%.1f", mb)) MB"
                 }
                 self.unityTmpSizes = sizes
             }
@@ -404,9 +408,9 @@ final class AppState: ObservableObject {
             await MainActor.run {
                 let mb = Double(result.freedBytes) / 1024 / 1024
                 if let err = result.error {
-                    self.lastSnapshotDeleteSummary = "Deleted \(result.deletedCount) files (\(String(format: "%.1f", mb)) MB); last error: \(err)"
+                    self.lastSnapshotDeleteSummary = "删除 \(result.deletedCount) 个文件（\(String(format: "%.1f", mb)) MB）；最后一个错误：\(err)"
                 } else {
-                    self.lastSnapshotDeleteSummary = "Deleted \(result.deletedCount) files, freed \(String(format: "%.1f", mb)) MB"
+                    self.lastSnapshotDeleteSummary = "删除 \(result.deletedCount) 个文件，释放 \(String(format: "%.1f", mb)) MB"
                 }
                 self.snapshotSizes = sizes
             }
@@ -416,7 +420,10 @@ final class AppState: ObservableObject {
     func startBackgroundRefresh() {
         guard refreshTimer == nil else { return }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refreshWatchdog() }
+            Task { @MainActor in
+                self?.refreshWatchdog()
+                self?.refreshProcessList()
+            }
         }
     }
 

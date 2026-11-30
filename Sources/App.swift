@@ -80,82 +80,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .store(in: &cancellables)
     }
 
+    private enum MenuTag: Int { case show = 1, killInfo, toggle, refresh, killEditor, killHub, update, quit }
+
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
+        func add(_ title: String, _ sel: Selector?, _ tag: MenuTag, key: String = "") {
+            let item = NSMenuItem(title: title, action: sel, keyEquivalent: key)
+            item.target = self
+            item.tag = tag.rawValue
+            menu.addItem(item)
+        }
 
-        let show = NSMenuItem(title: "Show Window", action: #selector(showWindow), keyEquivalent: "")
-        show.target = self
-        menu.addItem(show)
-
-        let killInfo = NSMenuItem(title: "Last freeze kill: --", action: nil, keyEquivalent: "")
-        killInfo.isEnabled = false
-        menu.addItem(killInfo)
-
-        menu.addItem(NSMenuItem.separator())
-
-        let toggle = NSMenuItem(title: "Watchdog: OFF", action: #selector(toggleWatchdog), keyEquivalent: "")
-        toggle.target = self
-        menu.addItem(toggle)
-
-        let refresh = NSMenuItem(title: "Refresh status", action: #selector(refreshWatchdog), keyEquivalent: "")
-        refresh.target = self
-        menu.addItem(refresh)
-
-        menu.addItem(NSMenuItem.separator())
-
-        let killEditor = NSMenuItem(title: "Kill Unity Editor", action: #selector(killEditor), keyEquivalent: "")
-        killEditor.target = self
-        menu.addItem(killEditor)
-
-        let killHub = NSMenuItem(title: "Kill Unity Hub", action: #selector(killHub), keyEquivalent: "")
-        killHub.target = self
-        menu.addItem(killHub)
-
-        menu.addItem(NSMenuItem.separator())
-
-        let checkUpdate = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdatesMenu), keyEquivalent: "")
-        checkUpdate.target = self
-        menu.addItem(checkUpdate)
-
-        menu.addItem(NSMenuItem.separator())
-
-        let quit = NSMenuItem(title: "Quit XYY_Mac_Helper", action: #selector(quitApp), keyEquivalent: "q")
-        quit.target = self
-        menu.addItem(quit)
-
+        add("打开主窗口", #selector(showWindow), .show)
+        add("上次拦截：—", nil, .killInfo)
+        menu.item(withTag: MenuTag.killInfo.rawValue)?.isEnabled = false
+        menu.addItem(.separator())
+        add("卡死监控", #selector(toggleWatchdog), .toggle)
+        add("刷新状态", #selector(refreshWatchdog), .refresh)
+        menu.addItem(.separator())
+        add("结束 Unity Editor…", #selector(killEditor), .killEditor)
+        add("结束 Unity Hub…", #selector(killHub), .killHub)
+        menu.addItem(.separator())
+        add("检查更新…", #selector(checkForUpdatesMenu), .update)
+        menu.addItem(.separator())
+        add("退出 XYY_Mac_Helper", #selector(quitApp), .quit, key: "q")
         return menu
     }
 
+    // 用 tag 找菜单项：以前按标题找 "Check for Updates…"，标题一变成 "Checking…" 就再也找不到了
     private func updateMenu() {
         guard let menu = statusItem?.menu, let state = state else { return }
         if let btn = statusItem?.button {
             btn.image = MenuBarIconRenderer.image(for: state.iconState)
         }
-        if let killInfo = menu.item(at: 1) {
-            if let evt = state.lastKillEvent {
-                killInfo.title = "Last freeze kill: \(Self.shortFmt.string(from: evt.date))"
-            } else {
-                killInfo.title = "Last freeze kill: --"
-            }
+        if let killInfo = menu.item(withTag: MenuTag.killInfo.rawValue) {
+            killInfo.title = state.lastKillEvent.map { "上次拦截：\(Self.shortFmt.string(from: $0.date))" } ?? "上次拦截：—"
         }
-        if let toggle = menu.item(at: 3) {
-            toggle.title = state.watchdogStatus.running ? "Watchdog: ON" : "Watchdog: OFF"
+        if let toggle = menu.item(withTag: MenuTag.toggle.rawValue) {
+            toggle.title = state.watchdogStatus.running ? "卡死监控：运行中" : "卡死监控：已关闭"
             toggle.state = state.watchdogStatus.running ? .on : .off
         }
-        if let updateItem = menu.item(withTitle: "Check for Updates…") {
+        let editorOn = state.unityProcesses.editorRunning
+        menu.item(withTag: MenuTag.killEditor.rawValue)?.isEnabled = editorOn
+        menu.item(withTag: MenuTag.killHub.rawValue)?.isEnabled = state.unityProcesses.hubRunning
+        if let updateItem = menu.item(withTag: MenuTag.update.rawValue) {
             switch state.updateStatus {
             case .checking:
-                updateItem.title = "Checking for Updates…"
-                updateItem.isEnabled = false
+                updateItem.title = "正在检查更新…"; updateItem.isEnabled = false
             case .available(let version, _):
-                updateItem.title = "Update to v\(version)"
-                updateItem.isEnabled = true
+                updateItem.title = "更新到 v\(version)"; updateItem.isEnabled = true
             case .downloading, .installing:
-                updateItem.title = "Updating…"
-                updateItem.isEnabled = false
+                updateItem.title = "正在更新…"; updateItem.isEnabled = false
             default:
-                updateItem.title = "Check for Updates…"
-                updateItem.isEnabled = true
+                updateItem.title = "检查更新…"; updateItem.isEnabled = true
             }
         }
     }
@@ -181,10 +158,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func killEditor() {
+        guard confirm("结束 Unity Editor？", "未保存的改动会丢失。会先保存诊断快照。") else { return }
         state?.killUnityEditor()
     }
 
+    private func confirm(_ title: String, _ info: String) -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = info
+        a.alertStyle = .warning
+        a.addButton(withTitle: "结束")
+        a.addButton(withTitle: "取消")
+        a.buttons.first?.hasDestructiveAction = true
+        return a.runModal() == .alertFirstButtonReturn
+    }
+
     @objc private func killHub() {
+        guard confirm("结束 Unity Hub？", "Hub 会被强制退出。") else { return }
         state?.killUnityHub()
     }
 

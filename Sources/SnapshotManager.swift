@@ -25,13 +25,9 @@ struct SnapshotDeleteResult {
 }
 
 enum SnapshotManager {
-    static let watchdogDir: URL = FileManager.default
-        .homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/MacGPUSafeGuard/watchdog", isDirectory: true)
-
-    static let killDumpDir: URL = FileManager.default
-        .homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/MacGPUSafeGuard/snapshots", isDirectory: true)
+    // 跟随 AppPaths（改名后数据目录是 XYY_Mac_Helper），别再硬编码老目录名
+    static var watchdogDir: URL { AppPaths.watchdogBaseDir }
+    static var killDumpDir: URL { AppPaths.supportDir.appendingPathComponent("snapshots", isDirectory: true) }
 
     private static let editorLogPrefix = "Editor.log.snapshot_"
     private static let samplePrefix = "Unity.sample_"

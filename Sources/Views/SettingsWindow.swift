@@ -1,360 +1,32 @@
 import SwiftUI
 import AppKit
 
+/// 设置窗口：左侧分组导航 + 右侧内容。
+/// 以前是一条 1400px 的长滚动，找"注入"要翻半屏；现在按用途分五组，每组一屏以内。
 struct SettingsWindow: View {
     @EnvironmentObject var state: AppState
-    @State private var showNewCLSheet = false
-    @State private var newCLDescription = "[Mac 适配] GpuSafeGuard"
+    @State private var section: SettingsSection = .inject
 
     var body: some View {
-        VStack(spacing: 16) {
-            Text("Settings")
-                .font(.title2)
-                .bold()
-
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
             ScrollView {
-                VStack(spacing: 16) {
-                    // Update
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Update")
-                            .font(.headline)
-                        
-                        // App Translocation Warning
-                        if Updater.isAppTranslocated() {
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundColor(.orange)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("App is in quarantined location")
-                                        .font(.caption)
-                                        .bold()
-                                        .foregroundColor(.orange)
-                                    Text("Updates are disabled. Please move GpuSafeGuard.app to /Applications/ and restart.")
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                            .padding(8)
-                            .background(Color.orange.opacity(0.1))
-                            .cornerRadius(6)
-                        }
-                        
-                        HStack {
-                            Text("Current version:")
-                                .bold()
-                                .frame(width: 110, alignment: .leading)
-                            Text(Updater.currentVersion())
-                                .font(.system(.body, design: .monospaced))
-                            Spacer()
-                            Button("Check for Updates") { state.checkForUpdates() }
-                                .disabled(state.updateStatus == .checking || state.updateStatus == .downloading(progress: "") || state.updateStatus == .installing || Updater.isAppTranslocated())
-                        }
-                        HStack {
-                            Text("Status:")
-                                .bold()
-                                .frame(width: 110, alignment: .leading)
-                            Group {
-                                switch state.updateStatus {
-                                case .checking:
-                                    HStack(spacing: 4) {
-                                        ProgressView().controlSize(.small)
-                                        Text("Checking…")
-                                    }
-                                case .available(let version, _):
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "arrow.down.circle.fill")
-                                            .foregroundColor(.blue)
-                                        Text("v\(version) available")
-                                            .foregroundColor(.blue)
-                                        Button("Update now") {
-                                            if case .available(let v, let url) = state.updateStatus {
-                                                state.downloadAndInstallUpdate(version: v, url: url)
-                                            }
-                                        }
-                                        .controlSize(.small)
-                                        .buttonStyle(.borderedProminent)
-                                    }
-                                case .downloading:
-                                    HStack(spacing: 4) {
-                                        ProgressView().controlSize(.small)
-                                        Text("Downloading…")
-                                    }
-                                case .installing:
-                                    HStack(spacing: 4) {
-                                        ProgressView().controlSize(.small)
-                                        Text("Installing… restart soon")
-                                    }
-                                case .upToDate:
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundColor(.green)
-                                        Text("Up to date")
-                                            .foregroundColor(.secondary)
-                                    }
-                                case .error(let msg):
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "exclamationmark.triangle.fill")
-                                            .foregroundColor(.orange)
-                                        Text("Check failed: \(msg)")
-                                            .foregroundColor(.orange)
-                                            .lineLimit(2)
-                                    }
-                                default:
-                                    Text("—")
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                            .font(.caption)
-                            Spacer()
-                        }
-                    }
-                    .padding(12)
-                    .background(Color(NSColor.controlBackgroundColor))
-                    .cornerRadius(8)
-
-                    // Base Config
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Base Config")
-                            .font(.headline)
-                        PathRow(label: "P4 binary", path: $state.p4Binary, kind: .file)
-                        HStack {
-                            Text("P4 Port")
-                                .frame(width: 110, alignment: .leading)
-                            TextField("e.g. ssl:perforce.company.com:1666", text: $state.p4Port)
-                                .font(.system(.body, design: .monospaced))
-                                .textFieldStyle(.roundedBorder)
-                        }
-                        HStack {
-                            Text("P4 Client")
-                                .frame(width: 110, alignment: .leading)
-                            TextField("e.g. WorkSpace_Ryan_Mac", text: $state.p4Client)
-                                .font(.system(.body, design: .monospaced))
-                                .textFieldStyle(.roundedBorder)
-                        }
-                        HStack {
-                            Text("P4 User")
-                                .frame(width: 110, alignment: .leading)
-                            TextField("auto-detect from ~/.p4tickets", text: $state.p4User)
-                                .font(.system(.body, design: .monospaced))
-                                .textFieldStyle(.roundedBorder)
-                        }
-                        HStack {
-                            Text("P4 Password")
-                                .frame(width: 110, alignment: .leading)
-                            SecureField("leave empty if using ticket auth", text: $state.p4Password)
-                                .font(.system(.body, design: .monospaced))
-                                .textFieldStyle(.roundedBorder)
-                        }
-                        PathRow(label: "Unity project", path: $state.unityProjectPath, kind: .directory)
-                    }
-                    .padding(12)
-                    .background(Color(NSColor.controlBackgroundColor))
-                    .cornerRadius(8)
-
-                    // Inject Unity Script
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Inject Unity Script")
-                            .font(.headline)
-
-                        PathRow(label: "Unity editor", path: $state.unityEditorBinary, kind: .file)
-
-                        HStack(alignment: .top) {
-                            Text("P4 env:")
-                                .bold()
-                                .frame(width: 110, alignment: .leading)
-                            if let err = state.p4Error {
-                                Text(err)
-                                    .foregroundColor(.red)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .textSelection(.enabled)
-                            } else {
-                                Text("user=\(env(state.p4Env.user))  client=\(env(state.p4Env.client))  server=\(env(state.p4Env.serverAddress))")
-                                    .font(.system(.caption, design: .monospaced))
-                                    .textSelection(.enabled)
-                            }
-                            Spacer()
-                            Button("Refresh") { state.refreshP4() }
-                        }
-
-                        HStack(alignment: .top) {
-                            Text("Default CL:")
-                                .bold()
-                                .frame(width: 110, alignment: .leading)
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Picker("", selection: $state.defaultChangelist) {
-                                        Text("(none)").tag("")
-                                        ForEach(state.changelists) { cl in
-                                            Text(cl.label).tag(cl.id)
-                                        }
-                                        if !state.defaultChangelist.isEmpty
-                                            && !state.changelists.contains(where: { $0.id == state.defaultChangelist }) {
-                                            Text("\(state.defaultChangelist) (manual)").tag(state.defaultChangelist)
-                                        }
-                                    }
-                                    .frame(maxWidth: 420)
-                                    .labelsHidden()
-                                    Button("New CL…") { showNewCLSheet = true }
-                                        .disabled(state.busy.contains(.p4) || state.p4Error != nil)
-                                }
-                                if let err = state.newChangelistError {
-                                    Text(err)
-                                        .font(.caption)
-                                        .foregroundColor(.red)
-                                        .textSelection(.enabled)
-                                }
-                            }
-                            Spacer()
-                        }
-                        .sheet(isPresented: $showNewCLSheet) {
-                            newChangelistSheet
-                        }
-
-                        Divider()
-
-                        injectorChannelSection(
-                            title: "Mac Render Adapt (runtime)",
-                            subtitle: "Metal 运行时适配：画质档位封顶（走项目 GraphicQuality）、StructuredBuffer 兜底（修 Metal 丢 draw）、VG 投影修复、帧率/VSync。不写资产文件。",
-                            targets: state.injectorTargets,
-                            results: state.lastApplyResults,
-                            applyLabel: "Apply Mac Render Adapt",
-                            onApply: { state.applyInnerSafe() },
-                            onRecheck: { state.refreshInjector() },
-                            canApply: canApplyInnerSafe(),
-                            disabledReason: applyInnerSafeDisabledReason(),
-                            showBasenameOnly: true
-                        )
-
-                        Divider()
-                    }
-                    .padding(12)
-                    .background(Color(NSColor.controlBackgroundColor))
-                    .cornerRadius(8)
-
-                    // Snapshot Cleanup
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("Snapshot Cleanup")
-                                .font(.headline)
-                            Spacer()
-                            Button("Refresh") { state.refreshSnapshotSizes() }
-                                .controlSize(.small)
-                        }
-
-                        HStack(spacing: 8) {
-                            Text("Total:")
-                                .bold()
-                                .frame(width: 110, alignment: .leading)
-                            Text("\(state.snapshotSizes.totalCount) files, \(state.snapshotSizes.formatted(state.snapshotSizes.totalBytes))")
-                                .font(.system(.body, design: .monospaced))
-                            Spacer()
-                        }
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 12) {
-                                Button("Delete snapshots older than 3 days") {
-                                    state.deleteSnapshotsOlderThan3Days()
-                                }
-                                .disabled(state.snapshotSizes.olderThan3DaysCount == 0)
-                                Text("≈ \(state.snapshotSizes.formatted(state.snapshotSizes.olderThan3DaysBytes)) (\(state.snapshotSizes.olderThan3DaysCount) items)")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                            }
-
-                            HStack(spacing: 12) {
-                                Button("Delete snapshots older than 7 days") {
-                                    state.deleteSnapshotsOlderThan7Days()
-                                }
-                                .disabled(state.snapshotSizes.olderThan7DaysCount == 0)
-                                Text("≈ \(state.snapshotSizes.formatted(state.snapshotSizes.olderThan7DaysBytes)) (\(state.snapshotSizes.olderThan7DaysCount) items)")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                            }
-
-                            HStack(spacing: 12) {
-                                Button("Delete ALL snapshots") {
-                                    state.deleteAllSnapshots()
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(.red)
-                                .disabled(state.snapshotSizes.totalCount == 0)
-                                Text("≈ \(state.snapshotSizes.formatted(state.snapshotSizes.totalBytes)) (\(state.snapshotSizes.totalCount) items)")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                            }
-                        }
-
-                        if !state.lastSnapshotDeleteSummary.isEmpty {
-                            HStack(spacing: 4) {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(.green)
-                                Text(state.lastSnapshotDeleteSummary)
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                            }
-                            .padding(.top, 4)
-                        }
-                    }
-                    .padding(12)
-                    .background(Color(NSColor.controlBackgroundColor))
-                    .cornerRadius(8)
-
-                    // Unity Tmp Cleanup
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("Unity Tmp Cleanup")
-                                .font(.headline)
-                            Spacer()
-                            Button("Refresh") { state.refreshUnityTmpSizes() }
-                                .controlSize(.small)
-                        }
-
-                        HStack(spacing: 8) {
-                            Text("Total:")
-                                .bold()
-                                .frame(width: 110, alignment: .leading)
-                            Text("\(state.unityTmpSizes.totalCount) files, \(state.unityTmpSizes.formatted(state.unityTmpSizes.totalBytes))")
-                                .font(.system(.body, design: .monospaced))
-                            Spacer()
-                        }
-
-                        HStack(spacing: 12) {
-                            Button("Clean Unity tmp files") {
-                                state.cleanUnityTmpFiles()
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.red)
-                            .disabled(state.unityTmpSizes.totalCount == 0)
-                            Text("≈ \(state.unityTmpSizes.formatted(state.unityTmpSizes.totalBytes)) (\(state.unityTmpSizes.totalCount) items)")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Spacer()
-                        }
-
-                        if !state.lastUnityTmpDeleteSummary.isEmpty {
-                            HStack(spacing: 4) {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(.green)
-                                Text(state.lastUnityTmpDeleteSummary)
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                            }
-                            .padding(.top, 4)
-                        }
-                    }
-                    .padding(12)
-                    .background(Color(NSColor.controlBackgroundColor))
-                    .cornerRadius(8)
+                VStack(alignment: .leading, spacing: Theme.Metric.gap) {
+                    Text(section.title)
+                        .font(.system(size: 18, weight: .semibold))
+                    Text(section.caption)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .padding(.bottom, 4)
+                    content
                 }
-                .padding(16)
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .background(Color(nsColor: .windowBackgroundColor))
         }
-        .frame(minWidth: 700, minHeight: 500)
+        .frame(minWidth: 760, minHeight: 520)
         .onAppear {
             if state.p4Env.user.isEmpty { state.refreshP4() }
             state.refreshInjector()
@@ -363,156 +35,522 @@ struct SettingsWindow: View {
         }
     }
 
-    @ViewBuilder
-    private func applyResultsPanel(_ results: [InjectorResult]) -> some View {
-        if !results.isEmpty {
-            Divider()
-            Text("Result").font(.headline)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(results) { r in
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: r.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                .foregroundColor(r.ok ? .green : .red)
-                                .frame(width: 18)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(r.basename).font(.system(.body, design: .monospaced))
-                                Text(r.action)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundColor(.secondary)
-                                    .textSelection(.enabled)
-                            }
-                            Spacer()
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(SettingsSection.allCases) { s in
+                Button {
+                    section = s
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: s.icon)
+                            .font(.system(size: 12))
+                            .frame(width: 18)
+                        Text(s.title)
+                            .font(.system(size: 13))
+                        Spacer()
+                        if let badge = badge(for: s) {
+                            Circle().fill(badge).frame(width: 6, height: 6)
                         }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(section == s ? Color.accentColor.opacity(0.15) : .clear)
+                    )
+                    .foregroundStyle(section == s ? Color.accentColor : Color.primary)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
+                .buttonStyle(.plain)
             }
-            .background(Color(NSColor.textBackgroundColor))
-            .cornerRadius(6)
-            .frame(minHeight: 120, maxHeight: 220)
+            Spacer()
+            Text("XYY_Mac_Helper v\(Updater.currentVersion())")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, 10)
         }
+        .padding(10)
+        .frame(width: 180)
+        .background(Color(nsColor: .underPageBackgroundColor).opacity(0.5))
     }
 
-    private func env(_ s: String) -> String { s.isEmpty ? "?" : s }
-
-    private func iconForStatus(_ s: FileStatus) -> String {
+    /// 侧边栏小红点：需要你处理的地方
+    private func badge(for s: SettingsSection) -> Color? {
         switch s {
-        case .inSync: return "checkmark.circle.fill"
-        case .drift: return "exclamationmark.triangle.fill"
-        case .missing: return "xmark.circle.fill"
-        case .templateMissing: return "questionmark.circle.fill"
-        }
-    }
-
-    private func colorForStatus(_ s: FileStatus) -> Color {
-        switch s {
-        case .inSync: return .green
-        case .drift: return .orange
-        case .missing: return .red
-        case .templateMissing: return .gray
+        case .inject:
+            return state.injectorTargets.contains { $0.status != .inSync } ? .orange : nil
+        case .perforce:
+            return state.p4Error != nil ? .red : nil
+        case .general:
+            return state.unityProjectPath.isEmpty || state.unityEditorBinary.isEmpty ? .orange : nil
+        case .about:
+            if case .available = state.updateStatus { return .blue }
+            return nil
+        default:
+            return nil
         }
     }
 
     @ViewBuilder
-    private func injectorChannelSection(
-        title: String,
-        subtitle: String,
-        targets: [InjectorTarget],
-        results: [InjectorResult],
-        applyLabel: String,
-        onApply: @escaping () -> Void,
-        onRecheck: @escaping () -> Void,
-        canApply: Bool,
-        disabledReason: String,
-        showBasenameOnly: Bool
-    ) -> some View {
-        Text(title).font(.headline)
-        Text(subtitle)
-            .font(.caption)
-            .foregroundColor(.secondary)
+    private var content: some View {
+        switch section {
+        case .general: GeneralSettings()
+        case .perforce: PerforceSettings()
+        case .inject: InjectSettings()
+        case .cleanup: CleanupSettings()
+        case .about: AboutSettings()
+        }
+    }
+}
 
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(targets) { t in
-                HStack(spacing: 8) {
-                    Image(systemName: iconForStatus(t.status))
-                        .foregroundColor(colorForStatus(t.status))
-                        .frame(width: 18)
-                    Text(showBasenameOnly ? t.basename : t.relativePath)
-                        .font(.system(showBasenameOnly ? .body : .caption, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+enum SettingsSection: String, CaseIterable, Identifiable {
+    case inject, general, perforce, cleanup, about
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: return "Unity"
+        case .perforce: return "Perforce"
+        case .inject: return "渲染适配"
+        case .cleanup: return "清理"
+        case .about: return "关于与更新"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .general: return "cube"
+        case .perforce: return "point.3.connected.trianglepath.dotted"
+        case .inject: return "cpu"
+        case .cleanup: return "trash"
+        case .about: return "info.circle"
+        }
+    }
+
+    var caption: String {
+        switch self {
+        case .general: return "工程与 Editor 路径。卡死监控和注入都依赖这里。"
+        case .perforce: return "只做 checkout（add / edit），从不提交。注入的文件放进下面选的 CL，防止一次同步就被清掉。"
+        case .inject: return "把 Metal 运行时适配脚本写进工程。真源在 App 里，工程里的是副本。"
+        case .cleanup: return "监控快照和 Unity 临时文件会越积越多，在这里回收。"
+        case .about: return "版本、更新与数据位置。"
+        }
+    }
+}
+
+// MARK: - Unity
+
+struct GeneralSettings: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        Card(title: "路径", icon: "folder") {
+            PathRow(label: "Unity 工程", path: $state.unityProjectPath, kind: .directory,
+                    placeholder: "…/client/unity")
+            PathRow(label: "Unity Editor", path: $state.unityEditorBinary, kind: .file,
+                    placeholder: "/Applications/Unity/Unity.app/Contents/MacOS/Unity")
+            if !state.unityProjectPath.isEmpty && !FileManager.default.fileExists(atPath: state.unityProjectPath + "/Assets") {
+                Notice(icon: "exclamationmark.triangle.fill", color: .orange,
+                       text: "这个目录下没有 Assets/，看起来不是 Unity 工程根目录。")
+            }
+        }
+    }
+}
+
+// MARK: - Perforce
+
+struct PerforceSettings: View {
+    @EnvironmentObject var state: AppState
+    @State private var showNewCL = false
+    @State private var newCLDescription = "[Mac 适配] XYY_Mac_Helper"
+
+    var body: some View {
+        Card(title: "连接", icon: "network") {
+            MiniButton(icon: "arrow.clockwise", help: "重新读取") { state.refreshP4() }
+        } content: {
+            PathRow(label: "p4 程序", path: $state.p4Binary, kind: .file, placeholder: "/usr/local/bin/p4")
+            field("服务器", text: $state.p4Port, placeholder: "host:1666")
+            field("Workspace", text: $state.p4Client, placeholder: "WorkSpace_Ryan_Mac")
+            field("用户", text: $state.p4User, placeholder: "留空则读 ~/.p4tickets")
+            HStack(spacing: 8) {
+                label("密码")
+                SecureField("用 ticket 登录可留空", text: $state.p4Password)
+                    .font(Theme.mono)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            Divider().padding(.vertical, 2)
+
+            if let err = state.p4Error {
+                Notice(icon: "xmark.octagon.fill", color: .red, text: err)
+            } else {
+                HStack(spacing: 6) {
+                    StatusDot(on: !state.p4Env.user.isEmpty, size: 8)
+                    Text(state.p4Env.user.isEmpty ? "未连接" : "\(state.p4Env.user) @ \(state.p4Env.client)")
+                        .font(Theme.mono)
+                    if !state.p4Env.serverAddress.isEmpty {
+                        Pill(text: state.p4Env.serverAddress)
+                    }
                     Spacer()
-                    Text(t.status.rawValue)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundColor(colorForStatus(t.status))
                 }
             }
         }
 
-        HStack {
-            Button(applyLabel, action: onApply)
-                .buttonStyle(.borderedProminent)
-                .disabled(!canApply)
-            Button("Re-check", action: onRecheck)
-            if !canApply {
-                Text(disabledReason)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+        Card(title: "注入用的 Changelist", icon: "tray.full") {
+            HStack(spacing: 8) {
+                Picker("", selection: $state.defaultChangelist) {
+                    Text("（未选择）").tag("")
+                    ForEach(state.changelists) { cl in
+                        Text(cl.label).tag(cl.id)
+                    }
+                    if !state.defaultChangelist.isEmpty
+                        && !state.changelists.contains(where: { $0.id == state.defaultChangelist }) {
+                        Text("\(state.defaultChangelist)（手填）").tag(state.defaultChangelist)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 420)
+                Button("新建…") { showNewCL = true }
+                    .disabled(state.busy.contains(.p4) || state.p4Error != nil)
+                Spacer()
             }
-        }
-
-        applyResultsPanel(results)
-    }
-
-    private func canApplyChannel(_ targets: [InjectorTarget]) -> Bool {
-        guard !state.unityProjectPath.isEmpty else { return false }
-        guard !state.defaultChangelist.isEmpty else { return false }
-        return targets.contains { $0.status == .drift || $0.status == .missing }
-    }
-
-    private func applyChannelDisabledReason(_ targets: [InjectorTarget]) -> String {
-        if state.unityProjectPath.isEmpty { return "set Unity project path first" }
-        if state.defaultChangelist.isEmpty { return "select a default CL first" }
-        if !targets.contains(where: { $0.status == .drift || $0.status == .missing }) {
-            return "all in sync — nothing to apply"
-        }
-        return ""
-    }
-
-    private var newChangelistSheet: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("New Perforce Changelist")
-                .font(.headline)
-            Text("Description")
-                .font(.caption)
-                .foregroundColor(.secondary)
-            TextField("e.g. [Mac 适配] GpuSafeGuard", text: $newCLDescription)
-                .textFieldStyle(.roundedBorder)
+            Text("带 ★ 的是描述里含「Mac 适配」的 CL。")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
             if let err = state.newChangelistError {
-                Text(err)
-                    .font(.caption)
-                    .foregroundColor(.red)
-                    .textSelection(.enabled)
+                Notice(icon: "xmark.octagon.fill", color: .red, text: err)
             }
+        }
+        .sheet(isPresented: $showNewCL) { newCLSheet }
+    }
+
+    private func label(_ t: String) -> some View {
+        Text(t)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .frame(width: 96, alignment: .leading)
+    }
+
+    private func field(_ t: String, text: Binding<String>, placeholder: String) -> some View {
+        HStack(spacing: 8) {
+            label(t)
+            TextField(placeholder, text: text)
+                .font(Theme.mono)
+                .textFieldStyle(.roundedBorder)
+        }
+    }
+
+    private var newCLSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("新建 Changelist").font(.system(size: 15, weight: .semibold))
+            Text("只创建 pending CL，不会提交。")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            TextField("描述", text: $newCLDescription)
+                .textFieldStyle(.roundedBorder)
             HStack {
                 Spacer()
-                Button("Cancel") { showNewCLSheet = false }
-                Button("Create") {
+                Button("取消") { showNewCL = false }
+                Button("创建") {
                     let desc = newCLDescription.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !desc.isEmpty else { return }
                     state.createChangelist(description: desc)
-                    showNewCLSheet = false
+                    showNewCL = false
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(state.busy.contains(.p4) || newCLDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(newCLDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(20)
         .frame(width: 420)
     }
+}
 
-    private func canApplyInnerSafe() -> Bool { canApplyChannel(state.injectorTargets) }
-    private func applyInnerSafeDisabledReason() -> String { applyChannelDisabledReason(state.injectorTargets) }
+// MARK: - 注入
+
+struct InjectSettings: View {
+    @EnvironmentObject var state: AppState
+
+    private var targets: [InjectorTarget] { state.injectorTargets }
+    private var pending: Bool { targets.contains { $0.status == .drift || $0.status == .missing } }
+
+    private var blocker: String? {
+        if state.unityProjectPath.isEmpty { return "先在「Unity」里设置工程路径" }
+        if state.defaultChangelist.isEmpty { return "先在「Perforce」里选一个 CL" }
+        return nil
+    }
+
+    var body: some View {
+        Card(title: "Mac Render Adapt", icon: "cpu", subtitle: "Assets/scripts/Performance/") {
+            MiniButton(icon: "arrow.clockwise", help: "重新比对") { state.refreshInjector() }
+        } content: {
+            VStack(spacing: 0) {
+                ForEach(Array(targets.enumerated()), id: \.element.id) { idx, t in
+                    HStack(spacing: 8) {
+                        Image(systemName: icon(t.status))
+                            .font(.system(size: 12))
+                            .foregroundStyle(color(t.status))
+                            .frame(width: 16)
+                        Text(t.basename)
+                            .font(Theme.mono)
+                        Text(purpose(t.basename))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Pill(text: label(t.status), color: color(t.status))
+                    }
+                    .padding(.vertical, 6)
+                    if idx < targets.count - 1 { Divider() }
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    state.applyInnerSafe()
+                } label: {
+                    Label(pending ? "注入到工程" : "已是最新", systemImage: pending ? "square.and.arrow.down" : "checkmark")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!pending || blocker != nil || state.busy.contains(.apply))
+
+                if state.busy.contains(.apply) {
+                    ProgressView().controlSize(.small)
+                } else if let blocker {
+                    Text(blocker).font(.system(size: 11)).foregroundStyle(.orange)
+                } else if !pending {
+                    Text("5 个文件与 App 内模板逐字节一致").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.top, 4)
+        }
+
+        if !state.lastApplyResults.isEmpty {
+            Card(title: "上次注入结果", icon: "list.bullet.rectangle") {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(state.lastApplyResults) { r in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: r.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(r.ok ? Color.green : Color.red)
+                            Text(r.basename).font(Theme.mono)
+                            Text(r.action)
+                                .font(Theme.monoSmall)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(title: "注意", icon: "lightbulb") {
+            VStack(alignment: .leading, spacing: 4) {
+                bullet("Editor 里只跑运行时修复（Metal buffer 兜底、VG 修复），画质档位等只在打包版生效——Editor 改了会被 Unity 写回资产。")
+                bullet("新文件会 p4 add 进上面的 CL，Unity 导入后生成的 .meta 再注入一次会自动补进去。")
+                bullet("注入后需要回到 Unity 等它编译完成。")
+            }
+        }
+    }
+
+    private func bullet(_ t: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("·").foregroundStyle(.secondary)
+            Text(t).font(.system(size: 11)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func purpose(_ name: String) -> String {
+        switch name {
+        case "MacGPUSafeGuard.cs": return "入口"
+        case "MacGPUConfig.cs": return "配置"
+        case "MacMetalBufferGuard.cs": return "Metal 丢 draw 兜底"
+        case "MacQualityProfile.cs": return "画质档位封顶"
+        case "MacVgGpuVpFixFeature.cs": return "VG 投影修复"
+        default: return ""
+        }
+    }
+
+    private func icon(_ s: FileStatus) -> String {
+        switch s {
+        case .inSync: return "checkmark.circle.fill"
+        case .drift: return "arrow.triangle.2.circlepath.circle.fill"
+        case .missing: return "plus.circle.fill"
+        case .templateMissing: return "questionmark.circle.fill"
+        }
+    }
+
+    private func color(_ s: FileStatus) -> Color {
+        switch s {
+        case .inSync: return .green
+        case .drift: return .orange
+        case .missing: return .blue
+        case .templateMissing: return .secondary
+        }
+    }
+
+    private func label(_ s: FileStatus) -> String {
+        switch s {
+        case .inSync: return "一致"
+        case .drift: return "有差异"
+        case .missing: return "未注入"
+        case .templateMissing: return "缺模板"
+        }
+    }
+}
+
+// MARK: - 清理
+
+struct CleanupSettings: View {
+    @EnvironmentObject var state: AppState
+    @State private var confirmAll = false
+    @State private var confirmTmp = false
+
+    private var snap: SnapshotSizes { state.snapshotSizes }
+    private var tmp: UnityTmpSizes { state.unityTmpSizes }
+
+    var body: some View {
+        Card(title: "监控快照", icon: "camera.metering.matrix") {
+            MiniButton(icon: "folder", help: "在 Finder 中显示") {
+                NSWorkspace.shared.activateFileViewerSelecting([AppPaths.supportDir.appendingPathComponent("snapshots")])
+            }
+            MiniButton(icon: "arrow.clockwise", help: "重新统计") { state.refreshSnapshotSizes() }
+        } content: {
+            SizeHeadline(bytes: snap.formatted(snap.totalBytes), count: snap.totalCount)
+            row("超过 7 天", snap.formatted(snap.olderThan7DaysBytes), snap.olderThan7DaysCount) {
+                state.deleteSnapshotsOlderThan7Days()
+            }
+            row("超过 3 天", snap.formatted(snap.olderThan3DaysBytes), snap.olderThan3DaysCount) {
+                state.deleteSnapshotsOlderThan3Days()
+            }
+            HStack {
+                Spacer()
+                DangerButton(title: "全部删除", systemImage: "trash", enabled: snap.totalCount > 0) {
+                    confirmAll = true
+                }
+            }
+            if !state.lastSnapshotDeleteSummary.isEmpty {
+                Notice(icon: "checkmark.circle.fill", color: .green, text: state.lastSnapshotDeleteSummary)
+            }
+        }
+        .confirmationDialog("删除全部监控快照？", isPresented: $confirmAll, titleVisibility: .visible) {
+            Button("删除 \(snap.formatted(snap.totalBytes))", role: .destructive) { state.deleteAllSnapshots() }
+        } message: {
+            Text("快照是卡死时的 Editor.log 与进程采样，删了就没法事后排查。")
+        }
+
+        Card(title: "Unity 临时文件", icon: "doc.badge.gearshape") {
+            MiniButton(icon: "arrow.clockwise", help: "重新统计") { state.refreshUnityTmpSizes() }
+        } content: {
+            SizeHeadline(bytes: tmp.formatted(tmp.totalBytes), count: tmp.totalCount)
+            Text("进程采样（sample）文件和过大的 Unity 日志。")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                DangerButton(title: "清理", systemImage: "trash", enabled: tmp.totalCount > 0) {
+                    confirmTmp = true
+                }
+            }
+            if !state.lastUnityTmpDeleteSummary.isEmpty {
+                Notice(icon: "checkmark.circle.fill", color: .green, text: state.lastUnityTmpDeleteSummary)
+            }
+        }
+        .confirmationDialog("清理 Unity 临时文件？", isPresented: $confirmTmp, titleVisibility: .visible) {
+            Button("清理 \(tmp.formatted(tmp.totalBytes))", role: .destructive) { state.cleanUnityTmpFiles() }
+        }
+    }
+
+    private func row(_ title: String, _ size: String, _ count: Int, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(title).font(.system(size: 12)).frame(width: 72, alignment: .leading)
+            Text(count == 0 ? "—" : "\(size) · \(count) 项")
+                .font(Theme.mono)
+                .foregroundStyle(count == 0 ? .secondary : .primary)
+            Spacer()
+            Button("删除", action: action)
+                .controlSize(.small)
+                .disabled(count == 0)
+        }
+    }
+}
+
+private struct SizeHeadline: View {
+    let bytes: String
+    let count: Int
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(count == 0 ? "0" : bytes)
+                .font(.system(size: 22, weight: .semibold, design: .rounded))
+            Text(count == 0 ? "没有可清理的内容" : "共 \(count) 项")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+    }
+}
+
+// MARK: - 关于
+
+struct AboutSettings: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        Card(title: "更新", icon: "arrow.down.circle") {
+            HStack(spacing: 10) {
+                AppMark()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("XYY_Mac_Helper").font(.system(size: 13, weight: .semibold))
+                    Text("v\(Updater.currentVersion())").font(Theme.mono).foregroundStyle(.secondary)
+                }
+                Spacer()
+                updateControl
+            }
+            if Updater.isAppTranslocated() {
+                Notice(icon: "exclamationmark.triangle.fill", color: .orange,
+                       text: "App 不在 /Applications 里（被系统隔离运行），无法自动更新。拖进 /Applications 后重开。")
+            }
+            if case .error(let msg) = state.updateStatus {
+                Notice(icon: "exclamationmark.triangle.fill", color: .orange, text: msg)
+            }
+        }
+
+        Card(title: "数据位置", icon: "externaldrive") {
+            KV(key: "数据目录", value: AppPaths.supportDir.path)
+            KV(key: "监控脚本", value: AppPaths.watchdogScript.path)
+            KV(key: "仓库", value: "github.com/\(Updater.repo)")
+            HStack {
+                Spacer()
+                Button("在 Finder 中显示") {
+                    NSWorkspace.shared.activateFileViewerSelecting([AppPaths.supportDir])
+                }
+                .controlSize(.small)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var updateControl: some View {
+        switch state.updateStatus {
+        case .checking, .downloading, .installing:
+            ProgressView().controlSize(.small)
+        case .available(let v, let url):
+            Button("更新到 v\(v)") { state.downloadAndInstallUpdate(version: v, url: url) }
+                .buttonStyle(.borderedProminent)
+                .disabled(Updater.isAppTranslocated())
+        case .upToDate:
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("已是最新").font(.system(size: 12)).foregroundStyle(.secondary)
+                Button("重新检查") { state.checkForUpdates() }.controlSize(.small)
+            }
+        default:
+            Button("检查更新") { state.checkForUpdates() }
+                .disabled(Updater.isAppTranslocated())
+        }
+    }
 }

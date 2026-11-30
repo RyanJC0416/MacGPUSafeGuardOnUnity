@@ -27,6 +27,9 @@ swiftc -O -target arm64-apple-macos15 -parse-as-library \
   -framework SwiftUI -framework AppKit -framework Foundation \
   -o "$APP/Contents/MacOS/$NAME" "${SWIFT_SOURCES[@]}"
 
+echo "Building xyy-pinfo…"
+clang -O2 -mmacosx-version-min=15.0 -o "$APP/Contents/Resources/xyy-pinfo" tools/pinfo/pinfo.c
+
 echo "Copying Resources…"
 cp Resources/watchdog.sh.tmpl "$APP/Contents/Resources/"
 cp kill-unity.sh "$APP/Contents/Resources/"
@@ -50,7 +53,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>CFBundleDisplayName</key><string>XYY_Mac_Helper</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>2.1.0</string>
+    <key>CFBundleShortVersionString</key><string>2.2.0</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
