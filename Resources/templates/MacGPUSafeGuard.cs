@@ -112,7 +112,9 @@ namespace Performance.MacGPU
                         if (e.suppressed < 1000000) e.suppressed++;
                         _map[key] = e;
                         SuppressedTotal++;
-                        LastKey = format;
+                        // 存格式化后的消息，不然汇总里只会显示 "{0}"
+                        try { LastKey = (args == null || args.Length == 0) ? format : string.Format(format, args); }
+                        catch { LastKey = format; }
                         return;
                     }
                     SuppressedTotal += e.suppressed;

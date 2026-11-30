@@ -38,5 +38,15 @@
     "replace": "        public static void ResolveInteractive(string local_path)\n        {\n            var absolute_path = Path.GetFullPath(local_path);\n\n            // macOS 没有 cmd.exe：写一个临时 .command 脚本用终端跑 p4 resolve，\n            // 这样外部合并工具（P4MERGE）仍然能正常拉起来。\n            if (Application.platform != RuntimePlatform.WindowsEditor)\n            {\n                try\n                {\n                    var script = Path.Combine(Path.GetTempPath(), \"xyy_p4_resolve.command\");\n                    File.WriteAllText(script,\n                        \"#!/bin/zsh\\n\"\n                        + \"export PATH=/usr/local/bin:/opt/homebrew/bin:$PATH\\n\"\n                        + $\"p4 resolve \\\"{absolute_path}\\\"\\n\");\n                    var chmod = new Process { StartInfo = new ProcessStartInfo { FileName = \"/bin/chmod\", Arguments = $\"+x \\\"{script}\\\"\", UseShellExecute = false, CreateNoWindow = true } };\n                    chmod.Start(); chmod.WaitForExit();\n                    Process.Start(new ProcessStartInfo { FileName = \"/usr/bin/open\", Arguments = $\"-a Terminal \\\"{script}\\\"\", UseShellExecute = false });\n                }\n                catch (Exception exception)\n                {\n                    Log.Error(LogTags.Perforce, CmdUtils.C_LOG_TAG + $\"调起 p4 resolve 失败：{exception.Message}\");\n                }\n                return;\n            }\n\n            var process = new Process\n            {\n                StartInfo = new ProcessStartInfo"
    }
   ]
+ },
+ {
+  "id": "dataunion-multivalue",
+  "relativePath": "Assets/Packages/Basic/Summer.Collections/data_union.cs",
+  "rules": [
+   {
+    "find": "        public int Int()\n        {\n            _check_get_type(E_DATA.i32);\n            return (int)_i64;\n        }\n\n        public long Long()\n        {\n            _check_get_type(E_DATA.i64);\n            return _i64;\n        }",
+    "replace": "        public int Int()\n        {\n            // 多值属性（_type=obj）按单值读第一个，见下方 Long()\n            if (_type == E_DATA.obj)\n                return (int)Long();\n            _check_get_type(E_DATA.i32);\n            return (int)_i64;\n        }\n\n        public long Long()\n        {\n            // 兼容多值属性：SvrAttrConvert 把服务器下发的多值 trait 存成 List<long>（_type=obj），\n            // 而 level / death_state 的读取方仍按 Long() 取单值。原实现会直接读 _i64，\n            // 但 obj 存在 offset 16、_i64 在 offset 4，那个字段压根没被写过 —— 读到的是残留数据，\n            // 同时每帧刷一条“类型不匹配”的断言（实测 514 条/秒）。\n            // 这里按“单值属性取第一个元素”处理，取不到就返回 0。\n            if (_type == E_DATA.obj)\n            {\n                if (_obj is System.Collections.Generic.List<long> list)\n                    return list.Count > 0 ? list[0] : 0L;\n                if (_obj is long boxed_long) return boxed_long;\n                if (_obj is int boxed_int) return boxed_int;\n                if (_obj is ulong boxed_ulong) return (long)boxed_ulong;\n                return 0L;\n            }\n            _check_get_type(E_DATA.i64);\n            return _i64;\n        }"
+   }
+  ]
  }
 ]
