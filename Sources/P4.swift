@@ -131,10 +131,20 @@ struct P4Manager {
         return (id, nil)
     }
 
+    /// Perforce treats %, @, #, * as revision/wildcard specifiers in file args.
+    /// Escape them for edit / files / fstat so paths under UserPackages/...@14.0.12 work.
+    private static func escapeP4Path(_ path: String) -> String {
+        path
+            .replacingOccurrences(of: "%", with: "%25")
+            .replacingOccurrences(of: "@", with: "%40")
+            .replacingOccurrences(of: "#", with: "%23")
+            .replacingOccurrences(of: "*", with: "%2A")
+    }
+
     func edit(file: String, changelist: String) -> ShellResult {
         var args = ["edit"]
         if !changelist.isEmpty { args += ["-c", changelist] }
-        args.append(file)
+        args.append(Self.escapeP4Path(file))
         return Shell.run(p4Binary, args: args, cwd: cwd, env: p4Env)
     }
 
@@ -148,7 +158,8 @@ struct P4Manager {
     /// 返回 nil 表示 P4 查询本身失败（连不上 / 认证失败），此时不能下任何结论。
     func fileStates(_ paths: [String]) -> ([String: P4FileState]?, String?) {
         guard !paths.isEmpty else { return ([:], nil) }
-        let r = Shell.run(p4Binary, args: ["-vnet.maxwait=8", "-ztag", "fstat"] + paths, cwd: cwd, env: p4Env)
+        let escapedPaths = paths.map(Self.escapeP4Path)
+        let r = Shell.run(p4Binary, args: ["-vnet.maxwait=8", "-ztag", "fstat"] + escapedPaths, cwd: cwd, env: p4Env)
         var result: [String: P4FileState] = [:]
         for p in paths { result[p] = .untracked }
 
@@ -196,7 +207,7 @@ struct P4Manager {
 
     /// 该文件是否已在 P4 版本库里被跟踪（决定能不能 `p4 edit`）。
     func isTracked(file: String) -> Bool {
-        let r = Shell.run(p4Binary, args: ["files", "-e", file], cwd: cwd, env: p4Env)
+        let r = Shell.run(p4Binary, args: ["files", "-e", Self.escapeP4Path(file)], cwd: cwd, env: p4Env)
         return r.ok && !r.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 

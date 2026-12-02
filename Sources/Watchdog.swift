@@ -1,17 +1,29 @@
 import Foundation
 
 enum Watchdog {
-    static func renderScript(unityProjectPath: String, unityEditorBinary: String) throws {
+    static func renderedScript(unityProjectPath: String, unityEditorBinary: String) throws -> String {
         guard let url = Bundle.main.url(forResource: "watchdog.sh", withExtension: "tmpl") else {
             throw NSError(domain: "Watchdog", code: 1, userInfo: [NSLocalizedDescriptionKey: "watchdog.sh.tmpl not found in bundle Resources"])
         }
         let tmpl = try String(contentsOf: url, encoding: .utf8)
-        let script = tmpl
+        return tmpl
             .replacingOccurrences(of: "@@PROJECT_PATH@@", with: unityProjectPath)
             .replacingOccurrences(of: "@@UNITY_BIN@@", with: unityEditorBinary)
             .replacingOccurrences(of: "@@BASE_DIR@@", with: AppPaths.watchdogBaseDir.path)
             .replacingOccurrences(of: "@@PINFO_BIN@@",
                                   with: Bundle.main.url(forResource: "xyy-pinfo", withExtension: nil)?.path ?? "")
+    }
+
+    static func isInstalledScriptOutdated(unityProjectPath: String, unityEditorBinary: String) -> Bool {
+        guard let installed = try? String(contentsOf: AppPaths.watchdogScript, encoding: .utf8),
+              let expected = try? renderedScript(unityProjectPath: unityProjectPath, unityEditorBinary: unityEditorBinary) else {
+            return true
+        }
+        return installed != expected
+    }
+
+    static func renderScript(unityProjectPath: String, unityEditorBinary: String) throws {
+        let script = try renderedScript(unityProjectPath: unityProjectPath, unityEditorBinary: unityEditorBinary)
         try FileManager.default.createDirectory(at: AppPaths.watchdogBaseDir, withIntermediateDirectories: true)
         try script.write(to: AppPaths.watchdogScript, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes(

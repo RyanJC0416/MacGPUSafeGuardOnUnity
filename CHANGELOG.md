@@ -1,5 +1,45 @@
 # XYY_Mac_Helper Changelog
 
+## v2.9.1 - 2026-12-02 - 修复 Metal 体积云 GPU 死循环与首帧过载，默认恢复四层体积云
+
+### 根因定位
+
+1. **WorldVDB 越界读在 Metal 上引发 GPU 死循环**：`PrecomputeWorldVDBChunk.hlsl`（`SampleTriplinearDensityImpl4WithYRange`）与 `WorldVDBCloudCore.hlsl`（`SampleTriplinearDensityImpl4`）未对 `cell` 和 `_AbsorbIdxBuffer` / `_InstanceIndexBuffer` 做边界检查。DX11 越界返回 0，Metal 越界返回显存垃圾值，导致 `for (uint i = 0; i < cloudCount; i++)` 跑几十亿次卡死 GPU。
+2. **ObjectVDB 天空光烘焙 CAS 死锁**：`VolumetricCloudsObjectVDBLighting.hlsl`（`ObjectVDBStoreSkyLighting`）用 `do { InterlockedCompareExchange(...); } while (original != expected);` 在 Metal 32-wide SIMDgroup 锁步执行下存在死锁风险。
+3. **旧反射与首帧预算漏洞**：`VolumetricCloudsSystemRenderFeature.cloudsPrecomputeSettings` / `cloudsRayMarchingSettings` 是抽象基类上的 `internal` 字段，旧版 `BindingFlags.Public` 反射恒返回 `null`；且仅在 120/300 帧补压，导致进图第 1 帧仍按高档 `128³×60` + `1GB` 池派发到 Metal。
+4. **P4 `@` 路径转义缺失**：`UserPackages/com.unity.render-pipelines.universal@14.0.12/...` 含 `@` 字符，Perforce 将其识别为版本号分隔符，导致 `p4 edit` / `fstat` / `files` 失败。
+
+### 修复
+
+- **HLSL Metal 安全补丁（`Resources/patches/volumetric_clouds_metal.json`）**：
+  - `PrecomputeWorldVDBChunk.hlsl` / `WorldVDBCloudCore.hlsl` 增加 `_BaseShapeDim` 纯算术边界裁剪 + `instanceStartIndex == 0u` 保护 + `cloudCount ≤ 128` 上限钳制（避开 Unity 2022.3 HLSLcc Metal 后端不支持 `StructuredBuffer.GetDimensions()` 导致的编译失败与管线死锁）。
+  - `VolumetricCloudsObjectVDBLighting.hlsl` 将 8-bit lane 写入改为无锁 `InterlockedAnd` + `InterlockedOr`。
+- **Perforce `@` 路径转义（`Sources/P4.swift`）**：对 `%` / `@` / `#` / `*` 做 Perforce 转义（`%40` 等），支持对 `UserPackages/...@14.0.12` 下的文件正常 `p4 edit` / `fstat` / `files`。
+- **四层体积云默认恢复 + 渲染前强类型锁档（`MacGPUConfig.cs` / `MacGPUSafeGuard.cs`）**：
+  - `disableVolumetricClouds` 默认改回 `false`，保留穹顶云、铺底云海、WorldVDB、ObjectVDB 四层视觉（另留 `disableWorldVdbOnly` 兜底）。
+  - 改用 `FindField` 拿强类型配置对象，在 `ExitingEditMode` 与每帧 `OnBeginCameraRendering` 渲染前立即锁死低档分块（`32³` / 4m）、首帧 `loadPerFrame = 2`（自适应爬坡上限 8）、追踪 `1/8` 降采样、光步 `≤ 6`、ObjectVDB 烘焙 `≤ 2/帧`。
+  - `EnforceCloudBudgetPreRender` 显式保证 `SetActive(true)` / `ConfigOff = false` / `pre.enable = true`，并在 `ExitingPlayMode` 域重载落盘前先行调用 `RestoreRenderAssets(false)` 防止 `urp_renderer.asset` 被写脏。
+
+## v2.9.0 - 2026-12-02 - 根治 Mac Play Mode 周期性 1 秒卡顿与切窗假死
+
+### 根因定位（FrameTrace CSV + Editor.log + watchdog 实测）
+
+1. **每 4.42 秒固定掉帧 1 秒（占墙钟时间 ~25–30%）**：`watchdog.sh` 在 Unity 健康运行时每隔 3 秒无条件执行 `/usr/bin/sample <pid> 1 1`（1ms 间隔挂起/恢复全进程 100+ 线程持续 1 秒 + 符号化 ~0.42s），直接把所有 PlayerLoop 阶段同步拉长 8–10 倍。同时 `extract_signature()` 误匹配了 `Binary Images:` 中的 `Metal` 字符串；`MacGPUSafeGuard.cs` 的 `StartHeartbeat()` 因 `ExitingEditMode` 时 `Application.isPlaying == false` 从未启动且未写 `"playmode"` 状态；App 升级后遇到运行中的旧 `watchdog.sh` 会跳过重新渲染。
+2. **切窗回 Unity 卡死 1–4 秒**：Editor Play Mode 期间未禁止 `AssetDatabase.AutoRefresh`，从 QAGMPanel / 终端切回 Unity 时触发 18 万资产扫描（`RefreshV2`，经 ExFAT → 稀疏镜像 → APFS）。
+3. **海量日志抓栈与去重开销**：大量 `[ClientSync]` / `[HitPipeline]` 普通日志在 Editor 下抓取全量调用栈并写盘；`DedupeLogHandler` 在被抑制时仍执行 `string.Join` 和 `string.Format`。
+4. **Editor 运行时护栏与收尾**：Play 期间未做纯运行时限帧（`vSync=0, targetFps=-1`）、退出时未还原 `streamingMipmapsActive`、关闭体积云后仍会在 120/300 帧写预计算参数。
+
+### 修复
+
+- **Watchdog 零开销轮询（`Resources/watchdog.sh.tmpl`）**：健康轮询路径彻底移除 `/usr/bin/sample`，仅用 `pgrep`、`stat`、`xyy-pinfo` 和 `heartbeat` 判定；仅在 Play Mode 真正疑似卡死（心跳超时、日志+CPU 停滞、CPU 连续无增长）时按需采样一次诊断栈（`10ms` 间隔）；`extract_signature()` 在 `Binary Images:` 前截断；heartbeat 仅在 Play Mode 生效。
+- **App 自动热升级运行中脚本（`Watchdog.swift` / `AppState.swift`）**：启动及激活时比对已安装的 `watchdog.sh`，过期时自动停旧起新。
+- **Editor 流畅度与心跳修复（`MacGPUConfig.cs` / `MacGPUSafeGuard.cs`）**：
+  - 新增 `disallowAutoRefreshInPlayMode`（默认 true）：Play Mode 期间调用 `AssetDatabase.DisallowAutoRefresh()`，退出/域重载/退出编辑器自动 `AllowAutoRefresh()`（带 `SessionState` 幂等锁）。
+  - 新增 `disableInfoLogStackTraceOnMac`（默认 true）：Play 期间关闭 `LogType.Log` 调用栈捕获（保留 Warning/Error/Exception），退出还原。
+  - 新增 `applyEditorTargetFrameRate`（默认 true）：Editor Play Mode 下使用纯运行时 `Application.targetFrameRate` 限帧（不改序列化 `vSyncCount`），退出还原。
+  - 优化 `DedupeLogHandler` 避免抑制分支的 `string.Join` / 提前格式化；退出时还原 `streamingMipmapsActive`；关闭体积云时跳过 120/300 帧预计算降档。
+  - 修复 `playmode_state`（`EnteredPlayMode` 写 `playmode`，退出还原 `editmode`）与主线程驱动的真实 `heartbeat`（`Update()` 每秒更新时间戳，后台线程每 2 秒落盘，退出删除 `heartbeat`）。
+
 ## v2.3.1 - 2026-11-30 - 注入状态以 P4 实际查询为准
 
 ### 问题（用户反馈）

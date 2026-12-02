@@ -83,6 +83,7 @@ final class AppState: ObservableObject {
         self.defaultChangelist = d.string(forKey: DefaultsKey.defaultChangelist) ?? ""
         self.p4Password = d.string(forKey: DefaultsKey.p4Password) ?? ""
         autoFillMissingSettings()
+        upgradeRunningWatchdogIfNeeded()
         startBackgroundRefresh()
         // 启动时静默检查：失败不打扰（上次是 Keychain 里过期的 token 导致一开窗就挂红字）
         checkForUpdates(interactive: false)
@@ -117,9 +118,17 @@ final class AppState: ObservableObject {
         let projectPath = unityProjectPath
         let editorBin = unityEditorBinary
         Task.detached(priority: .userInitiated) {
-            // pre-check: don't re-render if already running, so on-disk script keeps reflecting the live process config
             let pre = Watchdog.status()
-            let renderErr: String? = pre.running ? nil : {
+            let needsUpgrade = pre.running && Watchdog.isInstalledScriptOutdated(unityProjectPath: projectPath, unityEditorBinary: editorBin)
+            var stopErr: String? = nil
+            if needsUpgrade {
+                let sr = Watchdog.stop()
+                if !sr.ok {
+                    stopErr = "stop old watchdog failed: \((sr.stderr.isEmpty ? sr.stdout : sr.stderr).trimmingCharacters(in: .whitespacesAndNewlines))"
+                }
+            }
+            let shouldRender = !pre.running || needsUpgrade
+            let renderErr: String? = !shouldRender ? nil : {
                 do {
                     try Watchdog.renderScript(unityProjectPath: projectPath, unityEditorBinary: editorBin)
                     return nil
@@ -128,7 +137,7 @@ final class AppState: ObservableObject {
                 }
             }()
             let startErr: String? = {
-                guard renderErr == nil else { return nil }
+                guard stopErr == nil, renderErr == nil else { return nil }
                 let r = Watchdog.start()
                 if !r.ok && !r.stdout.contains("already running") {
                     return "start failed: \((r.stderr.isEmpty ? r.stdout : r.stderr).trimmingCharacters(in: .whitespacesAndNewlines))"
@@ -140,7 +149,9 @@ final class AppState: ObservableObject {
             let lastKill = Watchdog.parseLastKillEvent(from: logTail)
             let runningCfg = Watchdog.currentRunningConfig()
             await MainActor.run {
-                if let renderErr {
+                if let stopErr {
+                    self.watchdogLastError = stopErr
+                } else if let renderErr {
                     self.watchdogLastError = renderErr
                 } else if let startErr {
                     self.watchdogLastError = startErr
@@ -150,6 +161,36 @@ final class AppState: ObservableObject {
                 self.lastKillEvent = lastKill
                 self.watchdogRunningConfig = runningCfg
                 self.busy.remove(.watchdog)
+            }
+        }
+    }
+
+    func upgradeRunningWatchdogIfNeeded() {
+        let projectPath = unityProjectPath
+        let editorBin = unityEditorBinary
+        guard !projectPath.isEmpty, !editorBin.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            let st = Watchdog.status()
+            guard st.running, Watchdog.isInstalledScriptOutdated(unityProjectPath: projectPath, unityEditorBinary: editorBin) else {
+                return
+            }
+            _ = Watchdog.stop()
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            do {
+                try Watchdog.renderScript(unityProjectPath: projectPath, unityEditorBinary: editorBin)
+                _ = Watchdog.start()
+            } catch {
+                await MainActor.run {
+                    self.watchdogLastError = "auto-upgrade watchdog failed: \(error.localizedDescription)"
+                }
+            }
+            let newStatus = Watchdog.status()
+            let logTail = Watchdog.tailLog(lines: 80)
+            let runningCfg = Watchdog.currentRunningConfig()
+            await MainActor.run {
+                self.watchdogStatus = newStatus
+                self.watchdogLogTail = logTail
+                self.watchdogRunningConfig = runningCfg
             }
         }
     }

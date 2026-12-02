@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+# WATCHDOG_SCRIPT_VERSION=2
 
 PROJECT_PATH="@@PROJECT_PATH@@"
 UNITY_BIN="@@UNITY_BIN@@"
@@ -127,6 +128,9 @@ classify_freeze_cause() {
 extract_signature() {
   local sample_file="$1"
   awk '
+    /^Binary Images:/ {
+      exit;
+    }
     /UIRenderDevice|PlayModeView|UniversalRenderPipeline|RenderSingleCamera|ShadowCacheRendererFeature|MainLightPerObjectShadowPass|PerObjectShadowAtlasManager|GfxDeviceMetal|Metal/ {
       gsub(/[[:space:]]+/, " ");
       sub(/^ /, "");
@@ -198,6 +202,7 @@ LAST_PID=${LAST_PID:-}
 LAST_SIG_B64=${LAST_SIG_B64:-}
 REPEAT_COUNT=${REPEAT_COUNT:-0}
 STAGNANT_COUNT=${STAGNANT_COUNT:-0}
+CPU_STAGNANT_COUNT=${CPU_STAGNANT_COUNT:-0}
 LAST_LOG_SIG=${LAST_LOG_SIG:-unknown}
 LAST_CPU_TIME=${LAST_CPU_TIME:-}
 LAST_CPU_TIME_AT_STAGNANT_START=${LAST_CPU_TIME_AT_STAGNANT_START:-}
@@ -210,6 +215,7 @@ load_state() {
   LAST_SIG_B64=""
   REPEAT_COUNT=0
   STAGNANT_COUNT=0
+  CPU_STAGNANT_COUNT=0
   LAST_LOG_SIG="unknown"
   LAST_CPU_TIME=""
   LAST_CPU_TIME_AT_STAGNANT_START=""
@@ -325,15 +331,35 @@ monitor_loop() {
       LAST_SIG_B64=""
       REPEAT_COUNT=0
       STAGNANT_COUNT=0
+      CPU_STAGNANT_COUNT=0
       LAST_LOG_SIG="unknown"
+      LAST_CPU_TIME=""
+      LAST_CPU_TIME_AT_STAGNANT_START=""
       EDIT_SKIP_LOGGED=0
       write_state
       sleep "$POLL_SECONDS"
       continue
     fi
 
+    if [ "$pid" != "$LAST_PID" ]; then
+      LAST_PID="$pid"
+      LAST_SIG_B64=""
+      REPEAT_COUNT=0
+      STAGNANT_COUNT=0
+      CPU_STAGNANT_COUNT=0
+      LAST_LOG_SIG="unknown"
+      LAST_CPU_TIME=""
+      LAST_CPU_TIME_AT_STAGNANT_START=""
+      EDIT_SKIP_LOGGED=0
+    fi
+
+    local playmode=0
+    if is_playmode_active; then
+      playmode=1
+    fi
+
     # Reset skip-log flag when playmode becomes active again
-    if [ "${EDIT_SKIP_LOGGED:-0}" = "1" ] && is_playmode_active; then
+    if [ "${EDIT_SKIP_LOGGED:-0}" = "1" ] && [ "$playmode" -eq 1 ]; then
       EDIT_SKIP_LOGGED=0
       write_state
     fi
@@ -345,97 +371,90 @@ monitor_loop() {
     else
       STAGNANT_COUNT=0
       LAST_LOG_SIG="$current_log_sig"
-    fi
-
-    local tmp_sample
-    tmp_sample=$(mktemp "$BASE_DIR/sample_check_XXXXXX.txt")
-    sample "$pid" "$SAMPLE_SECONDS" 1 > "$tmp_sample" 2>&1 || true
-
-    local sig
-    sig=$(extract_signature "$tmp_sample")
-    local sig_b64=""
-    if [ -n "$sig" ]; then
-      sig_b64=$(printf '%s' "$sig" | base64)
+      LAST_CPU_TIME_AT_STAGNANT_START=""
     fi
 
     local current_cpu_time
     current_cpu_time=$(cpu_time_of "$pid")
 
-    if [ -n "$sig_b64" ] && [ "$pid" = "$LAST_PID" ] && [ "$sig_b64" = "$LAST_SIG_B64" ]; then
-      if [ -n "$current_cpu_time" ] && [ "$current_cpu_time" = "$LAST_CPU_TIME" ]; then
-        # render stack identical AND cpu time not advancing → truly frozen
-        REPEAT_COUNT=$((REPEAT_COUNT + 1))
-      else
-        # render stack identical but cpu time still growing → compiling/importing/etc
-        REPEAT_COUNT=0
-      fi
+    if [ "$playmode" -eq 1 ] && [ -n "$current_cpu_time" ] && [ "$current_cpu_time" = "$LAST_CPU_TIME" ]; then
+      CPU_STAGNANT_COUNT=$((CPU_STAGNANT_COUNT + 1))
     else
-      REPEAT_COUNT=0
-      LAST_PID="$pid"
-      LAST_SIG_B64="$sig_b64"
+      CPU_STAGNANT_COUNT=0
     fi
     LAST_CPU_TIME="$current_cpu_time"
 
-    write_state
-
-    if [ -n "$sig_b64" ] && [ "$REPEAT_COUNT" -ge "$REPEAT_THRESHOLD" ]; then
-      if ! is_playmode_active; then
-        if [ "${EDIT_SKIP_LOGGED:-0}" != "1" ]; then
-          log "edit mode detected, skip kill (render stack frozen for $((REPEAT_COUNT * POLL_SECONDS))s)"
-          EDIT_SKIP_LOGGED=1
-          write_state
-        fi
-        REPEAT_COUNT=0
-        rm -f "$tmp_sample"
-        sleep "$POLL_SECONDS"
-        continue
-      fi
-      local reason="render stack frozen for $((REPEAT_COUNT * POLL_SECONDS))s (cpu stagnant)"
-      if recent_issue_present; then
-        reason="render stack frozen for $((REPEAT_COUNT * POLL_SECONDS))s with ShadowCache/Metal issue"
-      fi
-      snapshot_and_kill "$pid" "$reason" "$tmp_sample"
-      rm -f "$tmp_sample"
-      LAST_PID=""
-      LAST_SIG_B64=""
-      REPEAT_COUNT=0
-      STAGNANT_COUNT=0
-      LAST_LOG_SIG="unknown"
-      LAST_CPU_TIME=""
-      write_state
-      sleep "$POLL_SECONDS"
-      continue
+    if [ "$STAGNANT_COUNT" -eq 1 ] && [ -z "${LAST_CPU_TIME_AT_STAGNANT_START:-}" ]; then
+      LAST_CPU_TIME_AT_STAGNANT_START="$current_cpu_time"
     fi
 
-    # Play Mode editor-log stagnant kill (covers logic dead-loops that don't freeze render stack).
-    # ALSO requires CPU time stagnant: if CPU is advancing, the process is busy working (shader
-    # compile / rendering / asset import) — killing it would limit performance for no reason.
+    write_state
+
+    # ── Zero-impact fast path: NEVER call /usr/bin/sample while Unity is healthy ──
+    # Only invoke `sample` (at 10ms interval, 100 samples) on-demand when a Play Mode
+    # freeze is ALREADY suspected by heartbeat, log+CPU stagnation, or zero CPU progress.
+
+    # Trigger 1: C# heartbeat dead-loop detection (Play Mode only; prevents stale file killing Edit Mode)
+    if [ "$playmode" -eq 1 ] && [ -f "$HEARTBEAT_PATH" ]; then
+      local hb_stale
+      hb_stale=$(heartbeat_stale_seconds)
+      local hb_threshold=10
+      if [ -f "$COMPILING_PATH" ]; then
+        hb_threshold=20
+      fi
+      if [ "$hb_stale" -ge "$hb_threshold" ]; then
+        local tmp_sample
+        tmp_sample=$(mktemp "$BASE_DIR/sample_check_XXXXXX.txt")
+        sample "$pid" "$SAMPLE_SECONDS" 10 > "$tmp_sample" 2>&1 || true
+        hb_stale=$(heartbeat_stale_seconds)
+        if is_playmode_active && [ "$hb_stale" -ge "$hb_threshold" ]; then
+          snapshot_and_kill "$pid" "C# heartbeat stale for ${hb_stale}s (threshold=${hb_threshold}s)" "$tmp_sample"
+          rm -f "$tmp_sample"
+          LAST_PID=""
+          LAST_SIG_B64=""
+          REPEAT_COUNT=0
+          STAGNANT_COUNT=0
+          CPU_STAGNANT_COUNT=0
+          LAST_LOG_SIG="unknown"
+          LAST_CPU_TIME=""
+          LAST_CPU_TIME_AT_STAGNANT_START=""
+          write_state
+          sleep "$POLL_SECONDS"
+          continue
+        fi
+        rm -f "$tmp_sample"
+      fi
+    fi
+
+    # Trigger 2: Play Mode editor-log stagnant + CPU stagnant
     if [ "$STAGNANT_COUNT" -ge "$STAGNANT_THRESHOLD" ]; then
-      if ! is_playmode_active; then
+      if [ "$playmode" -eq 0 ]; then
         if [ "${EDIT_SKIP_LOGGED:-0}" != "1" ]; then
           log "edit mode detected, skip stagnant kill (log stagnant for $((STAGNANT_COUNT * POLL_SECONDS))s)"
           EDIT_SKIP_LOGGED=1
           write_state
         fi
         STAGNANT_COUNT=0
-        rm -f "$tmp_sample"
+        LAST_CPU_TIME_AT_STAGNANT_START=""
         sleep "$POLL_SECONDS"
         continue
       fi
-      # Only kill if CPU time has NOT advanced during the stagnant period.
-      # If the process is burning CPU, it's working — let it run.
       if [ -n "$current_cpu_time" ] && [ "$current_cpu_time" = "$LAST_CPU_TIME_AT_STAGNANT_START" ]; then
+        local tmp_sample
+        tmp_sample=$(mktemp "$BASE_DIR/sample_check_XXXXXX.txt")
+        sample "$pid" "$SAMPLE_SECONDS" 10 > "$tmp_sample" 2>&1 || true
         snapshot_and_kill "$pid" "editor log stagnant for $((STAGNANT_COUNT * POLL_SECONDS))s in play mode (cpu stagnant)" "$tmp_sample"
+        rm -f "$tmp_sample"
       else
         log "log stagnant for $((STAGNANT_COUNT * POLL_SECONDS))s but cpu still advancing ($LAST_CPU_TIME_AT_STAGNANT_START -> $current_cpu_time), skipping kill"
         STAGNANT_COUNT=0
         LAST_LOG_SIG="$current_log_sig"
       fi
-      rm -f "$tmp_sample"
       LAST_PID=""
       LAST_SIG_B64=""
       REPEAT_COUNT=0
       STAGNANT_COUNT=0
+      CPU_STAGNANT_COUNT=0
       LAST_LOG_SIG="unknown"
       LAST_CPU_TIME=""
       LAST_CPU_TIME_AT_STAGNANT_START=""
@@ -444,37 +463,49 @@ monitor_loop() {
       continue
     fi
 
-    # Track CPU time when log first becomes stagnant, for use in the kill check above
-    if [ "$STAGNANT_COUNT" -eq 1 ] && [ -z "${LAST_CPU_TIME_AT_STAGNANT_START:-}" ]; then
-      LAST_CPU_TIME_AT_STAGNANT_START="$current_cpu_time"
-    fi
-
-    # C# heartbeat dead-loop detection (covers logic dead-loops that don't freeze render stack or log)
-    # NOTE: we do NOT gate this on is_playmode_active. If the heartbeat has gone stale,
-    # the C# thread is dead regardless of what the playmode flag says.
-    local hb_stale=-1
-    if [ -f "$HEARTBEAT_PATH" ]; then
-      hb_stale=$(heartbeat_stale_seconds)
-    fi
-    local hb_threshold=10
-    if [ -f "$COMPILING_PATH" ]; then
-      hb_threshold=20
-    fi
-    if [ "$hb_stale" -ge 0 ] && [ "$hb_stale" -ge "$hb_threshold" ]; then
-      snapshot_and_kill "$pid" "C# heartbeat stale for ${hb_stale}s (threshold=${hb_threshold}s)" "$tmp_sample"
-      rm -f "$tmp_sample"
-      LAST_PID=""
-      LAST_SIG_B64=""
-      REPEAT_COUNT=0
-      STAGNANT_COUNT=0
-      LAST_LOG_SIG="unknown"
-      LAST_CPU_TIME=""
+    # Trigger 3: Play Mode CPU stagnant for >= REPEAT_THRESHOLD polls -> on-demand render stack check
+    if [ "$playmode" -eq 1 ] && [ "$CPU_STAGNANT_COUNT" -ge "$REPEAT_THRESHOLD" ]; then
+      local tmp_sample
+      tmp_sample=$(mktemp "$BASE_DIR/sample_check_XXXXXX.txt")
+      sample "$pid" "$SAMPLE_SECONDS" 10 > "$tmp_sample" 2>&1 || true
+      local sig
+      sig=$(extract_signature "$tmp_sample")
+      local sig_b64=""
+      if [ -n "$sig" ]; then
+        sig_b64=$(printf '%s' "$sig" | base64)
+      fi
+      if [ -n "$sig_b64" ] && [ "$sig_b64" = "$LAST_SIG_B64" ]; then
+        REPEAT_COUNT=$((REPEAT_COUNT + 1))
+      else
+        REPEAT_COUNT=1
+        LAST_SIG_B64="$sig_b64"
+      fi
       write_state
-      sleep "$POLL_SECONDS"
-      continue
+      if [ -n "$sig_b64" ] && [ "$REPEAT_COUNT" -ge 2 ]; then
+        local reason="render stack frozen for $((CPU_STAGNANT_COUNT * POLL_SECONDS))s (cpu stagnant)"
+        if recent_issue_present; then
+          reason="render stack frozen for $((CPU_STAGNANT_COUNT * POLL_SECONDS))s with ShadowCache/Metal issue"
+        fi
+        snapshot_and_kill "$pid" "$reason" "$tmp_sample"
+        rm -f "$tmp_sample"
+        LAST_PID=""
+        LAST_SIG_B64=""
+        REPEAT_COUNT=0
+        STAGNANT_COUNT=0
+        CPU_STAGNANT_COUNT=0
+        LAST_LOG_SIG="unknown"
+        LAST_CPU_TIME=""
+        LAST_CPU_TIME_AT_STAGNANT_START=""
+        write_state
+        sleep "$POLL_SECONDS"
+        continue
+      fi
+      rm -f "$tmp_sample"
+    else
+      REPEAT_COUNT=0
+      LAST_SIG_B64=""
     fi
 
-    rm -f "$tmp_sample"
     sleep "$POLL_SECONDS"
   done
 }

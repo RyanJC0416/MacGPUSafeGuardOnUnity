@@ -62,22 +62,24 @@ namespace Performance.MacGPU
 
         [Header("体积云")]
         [Tooltip("Mac/Metal 上整体关闭体积云（VolumetricCloudsSystemRenderFeature.SetActive(false) + 关掉预计算 enable）。\n"
-                 + "原因：World VDB 预计算单帧体素量 = 块数 × node³ × 每体素 8 步三线性 × 云实例数，\n"
-                 + "重地图高档实测 1.26 亿体素/帧，M5 Pro 上一帧 7 分钟不返回，主线程卡死在 WaitForPendingPresent。\n"
-                 + "关掉之后天空不再有体积云，其余渲染不受影响。下面的降档/自适应仅在把这里设为 false 时才有意义。")]
-        public bool disableVolumetricClouds = true;
+                 + "2.9.1 起默认 false：已通过 HLSL 补丁修复 Metal 下越界读取与 SIMDgroup CAS 死循环，\n"
+                 + "并在第 1 帧前锁死低档分块预计算与 1/8 降采样追踪，完整保留四层体积云视觉。")]
+        public bool disableVolumetricClouds = false;
 
-        [Header("体积云 World VDB 预计算")]
+        [Tooltip("仅关闭 WorldVDB 世界体积云层，保留穹顶云、铺底云海与物体体积云（兜底选项，一般无需开启）。")]
+        public bool disableWorldVdbOnly = false;
+
+        [Header("体积云 World VDB 预计算与追踪预算")]
         [Tooltip("世界体积云分块预计算的档位上限（只改内存里的运行时对象，不写资产）。\n"
-                 + "项目画质表：低档 = 32³ 体素/块、15 块/帧；中档 = 64³、30 块/帧；高档 = 128³、60 块/帧。\n"
-                 + "实测 M5 Pro：高档进大世界地图时一帧要算 1.26 亿体素（每体素 8 步三线性 × 云实例数），\n"
-                 + "主线程卡在 WaitForPendingPresent、GPU 100% 持续数分钟不返回，表现就是\"进游戏卡死\"。\n"
-                 + "0 = 不干预，1 = 低档（默认），2 = 中档。")]
+                 + "项目画质表：低档 = 32³ 体素/块；中档 = 64³；高档 = 128³。\n"
+                 + "0 = 不干预，1 = 低档（默认，32³/块），2 = 中档（64³/块）。")]
         [Range(0, 2)] public int cloudPrecomputeTier = 1;
 
-        [Tooltip("按实测帧时自动调「每帧烤几块」。项目的 loadPerFrame 是写死的块数（低 15 / 中 30 / 高 60），\n"
-                 + "但真正决定帧时的是每块体素量 × 云实例数 × 地图云密度：轻地图 60 块只要十几毫秒，\n"
-                 + "重地图 15 块就能顶到几百毫秒。开着它，超预算就减半、持续富余就 +1，下限 1 块/帧。")]
+        [Tooltip("进场景首帧使用的每帧烤块预算（避免首帧集中派发导致 WaitForPendingPresent 卡死）。\n"
+                 + "之后由 cloudAdaptiveLoad 按实际帧时从这个起点自动爬坡到 cloudLoadPerFrameMax。")]
+        [Range(1, 15)] public int cloudInitialLoadPerFrame = 2;
+
+        [Tooltip("按实测帧时自动调「每帧烤几块」。超预算就减半、持续富余就 +1，下限 1 块/帧。")]
         public bool cloudAdaptiveLoad = true;
 
         [Tooltip("云预计算的单帧预算（毫秒）。超过 1.5 倍视为超预算（减半），低于 0.6 倍视为富余（+1）。\n"
@@ -86,6 +88,12 @@ namespace Performance.MacGPU
 
         [Tooltip("自适应允许的最大块数/帧。低档一块是 32³，8 块约 26 万体素，通常 20ms 以内。")]
         [Range(1, 60)] public int cloudLoadPerFrameMax = 8;
+
+        [Tooltip("四层体积云（穹顶/铺底/WorldVDB/ObjectVDB）光步进上限，防止高档 32 步光采样拖垮 Metal 追踪。")]
+        [Range(2, 16)] public int cloudMaxLightSteps = 6;
+
+        [Tooltip("每帧最多提交几份 ObjectVDB 光照 Atlas 烘焙。")]
+        [Range(1, 10)] public int cloudMaxObjectVdbBakesPerFrame = 2;
 
         [Header("分辨率与帧率")]
         [Tooltip("渲染比例上限。1.0 = 不缩放。低于 1 走项目 URP Asset 的上采样滤波器（FSR）。")]
@@ -192,6 +200,19 @@ namespace Performance.MacGPU
 
         [Tooltip("每次进程最多降几档。")]
         [Range(0, 4)] public int maxAdaptiveSteps = 1;
+
+        [Header("Mac Editor 流畅度（纯运行时，不写盘）")]
+        [Tooltip("Editor Play Mode 期间禁止资产库自动刷新（AssetDatabase.DisallowAutoRefresh），\n"
+                 + "避免从 QAGMPanel / 终端切回 Unity 时触发 18 万资产扫描导致 1~4 秒卡死。退出 Play 自动恢复。")]
+        public bool disallowAutoRefreshInPlayMode = true;
+
+        [Tooltip("Mac 上关闭普通日志（LogType.Log）的调用栈捕获（保留 Warning/Error/Exception 调用栈）。\n"
+                 + "项目大量 ClientSync/Battle 普通日志在 Editor 下抓全栈会显著拖慢主线程并撑爆 Editor.log。退出 Play 自动还原。")]
+        public bool disableInfoLogStackTraceOnMac = true;
+
+        [Tooltip("Editor Play Mode 下使用纯运行时的 Application.targetFrameRate 限帧（不写 QualitySettings.vSyncCount）。\n"
+                 + "避免 Editor 跑满帧空转导致发热和 GPU 队列积压。退出 Play 自动还原。")]
+        public bool applyEditorTargetFrameRate = true;
 
         [Header("诊断")]
         [Tooltip("把每次实际生效的改动打到 Console。仅在排查时开；正式跑关掉以免刷屏。")]

@@ -92,7 +92,8 @@ namespace Performance.MacGPU
             private readonly Dictionary<string, Entry> _map = new Dictionary<string, Entry>(128);
 
             internal static int SuppressedTotal;
-            internal static string LastKey = "";
+            internal static string LastFormat = "";
+            internal static object[] LastArgs;
 
             internal DedupeLogHandler(ILogHandler inner, float windowSeconds)
             {
@@ -100,9 +101,29 @@ namespace Performance.MacGPU
                 _window = Mathf.Max(0.2f, windowSeconds);
             }
 
+            internal static string FormatLastKey()
+            {
+                string fmt = LastFormat ?? "";
+                object[] args = LastArgs;
+                if (args == null || args.Length == 0)
+                    return fmt;
+                if (args.Length == 1 && fmt == "{0}")
+                    return args[0]?.ToString() ?? "";
+                try { return string.Format(fmt, args); }
+                catch { return fmt; }
+            }
+
             public void LogFormat(LogType type, UnityEngine.Object context, string format, params object[] args)
             {
-                string key = (int)type + "|" + format + "|" + (args == null ? "" : string.Join(",", args));
+                string key;
+                int argLen = args == null ? 0 : args.Length;
+                if (argLen == 0)
+                    key = ((int)type).ToString() + "|" + format;
+                else if (argLen == 1)
+                    key = ((int)type).ToString() + "|" + format + "|" + args[0];
+                else
+                    key = ((int)type).ToString() + "|" + format + "|" + string.Join(",", args);
+
                 float now = Time.realtimeSinceStartup;
                 Entry e;
                 if (_map.TryGetValue(key, out e))
@@ -112,9 +133,8 @@ namespace Performance.MacGPU
                         if (e.suppressed < 1000000) e.suppressed++;
                         _map[key] = e;
                         SuppressedTotal++;
-                        // 存格式化后的消息，不然汇总里只会显示 "{0}"
-                        try { LastKey = (args == null || args.Length == 0) ? format : string.Format(format, args); }
-                        catch { LastKey = format; }
+                        LastFormat = format;
+                        LastArgs = args;
                         return;
                     }
                     SuppressedTotal += e.suppressed;
@@ -161,6 +181,17 @@ namespace Performance.MacGPU
 
         // ── 生命周期 ─────────────────────────────────────────────────────────
 
+        private static long s_lastMainThreadBeatUnix;
+        private static bool s_savedLogStackTraceValid;
+        private static StackTraceLogType s_savedLogStackTrace;
+        private static bool s_savedTargetFrameRateValid;
+        private static int s_savedTargetFrameRate;
+        private static bool s_savedStreamingValid;
+        private static bool s_savedStreamingActive;
+        private static float s_savedStreamingBudget;
+
+        private float _nextMainThreadBeat;
+
         private void Awake()
         {
             if (config == null)
@@ -168,8 +199,7 @@ namespace Performance.MacGPU
 
             _isMac = Application.platform == RuntimePlatform.OSXEditor
                   || Application.platform == RuntimePlatform.OSXPlayer;
-            _isMetal = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Metal
-                    || SystemInfo.graphicsDeviceType == GraphicsDeviceType.Metal;
+            _isMetal = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Metal;
 
             if (!_isMac || (config.enableOnlyOnMetal && !_isMetal))
             {
@@ -214,6 +244,11 @@ namespace Performance.MacGPU
             ReportSuppressedLogsAndHitches();
 
             float now = Time.unscaledTime;
+            if (now >= _nextMainThreadBeat)
+            {
+                _nextMainThreadBeat = now + 1f;
+                Interlocked.Exchange(ref s_lastMainThreadBeatUnix, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            }
 
             // 画质档位漂移检查（玩家设置/热更可能改回去），2s 一次，命中才写
             MacQualityProfile.Maintain(config, now);
@@ -274,7 +309,7 @@ namespace Performance.MacGPU
             {
                 if (_nextSuppressReport > 0f && DedupeLogHandler.SuppressedTotal > 0)
                 {
-                    Log($"已抑制重复日志 {DedupeLogHandler.SuppressedTotal} 条（最近一条：{Trunc(DedupeLogHandler.LastKey, 80)}）");
+                    Log($"已抑制重复日志 {DedupeLogHandler.SuppressedTotal} 条（最近一条：{Trunc(DedupeLogHandler.FormatLastKey(), 80)}）");
                     DedupeLogHandler.SuppressedTotal = 0;
                 }
                 _nextSuppressReport = Time.unscaledTime + 30f;
@@ -321,7 +356,7 @@ namespace Performance.MacGPU
 
             int cap = Mathf.Max(1, config.cloudLoadPerFrameMax);
             float budget = Mathf.Max(4, config.cloudFrameBudgetMs);
-            if (_cloudLoad <= 0) _cloudLoad = Mathf.Max(1, ReadCloudLoadPerFrame(cap));
+            if (_cloudLoad <= 0) _cloudLoad = Mathf.Clamp(config.cloudInitialLoadPerFrame, 1, cap);
 
             float frameMs = Time.unscaledDeltaTime * 1000f;
             int next = _cloudLoad;
@@ -329,8 +364,12 @@ namespace Performance.MacGPU
             else if (frameMs < budget * 0.6f) next = Mathf.Min(cap, _cloudLoad + 1);
             if (next == _cloudLoad) return;
 
-            if (ApplyCloudLoadPerFrame(next))
+            var pre = GetCloudPrecomputeSettings();
+            if (pre != null && pre.loadPerFrame != next)
+            {
+                pre.loadPerFrame = next;
                 Log($"云预计算自适应：每帧块数 {_cloudLoad}→{next}（当前帧 {frameMs:F0}ms，预算 {budget:F0}ms）");
+            }
             _cloudLoad = next;
         }
 
@@ -354,7 +393,22 @@ namespace Performance.MacGPU
                 MacMetalBufferGuard.Initialize(config);
                 ApplyVirtualGeometryFix();
                 ApplyTextureStreaming();
+                ApplyRuntimeEditorFluency();
                 ApplyMagicaTuning();
+                _cloudLoad = Mathf.Clamp(config.cloudInitialLoadPerFrame, 1, Mathf.Max(1, config.cloudLoadPerFrameMax));
+                if (config.disableVolumetricClouds)
+                    ApplyCloudDisable();
+                else
+                    EnforceCloudBudgetPreRender(config, _cloudLoad);
+#if UNITY_EDITOR
+                if (Application.isPlaying)
+                {
+                    Interlocked.Exchange(ref s_lastMainThreadBeatUnix, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                    StartHeartbeat();
+                    if (config.disallowAutoRefreshInPlayMode)
+                        LockAutoRefreshForPlayMode();
+                }
+#endif
 
                 _applied = true;
                 _applyNotes.Add($"--- {source} @ {DateTime.Now:HH:mm:ss} ---");
@@ -451,6 +505,12 @@ namespace Performance.MacGPU
                 return;
             try
             {
+                if (!s_savedStreamingValid)
+                {
+                    s_savedStreamingActive = QualitySettings.streamingMipmapsActive;
+                    s_savedStreamingBudget = QualitySettings.streamingMipmapsMemoryBudget;
+                    s_savedStreamingValid = true;
+                }
                 bool was = QualitySettings.streamingMipmapsActive;
                 if (was)
                     QualitySettings.streamingMipmapsActive = false;
@@ -463,6 +523,51 @@ namespace Performance.MacGPU
             catch (Exception e)
             {
                 Log($"设置贴图流式加载失败：{e.Message}");
+            }
+        }
+
+        private void ApplyRuntimeEditorFluency()
+        {
+            if (config.disableInfoLogStackTraceOnMac)
+            {
+                try
+                {
+                    if (!s_savedLogStackTraceValid)
+                    {
+                        s_savedLogStackTrace = Application.GetStackTraceLogType(LogType.Log);
+                        s_savedLogStackTraceValid = true;
+                    }
+                    if (Application.GetStackTraceLogType(LogType.Log) != StackTraceLogType.None)
+                    {
+                        Application.SetStackTraceLogType(LogType.Log, StackTraceLogType.None);
+                        Log("已关闭普通日志（LogType.Log）调用栈捕获（保留 Warning/Error/Exception）");
+                    }
+                }
+                catch (Exception e)
+                {
+                    Log($"设置日志调用栈失败：{e.Message}");
+                }
+            }
+
+            if (Application.isEditor && config.applyEditorTargetFrameRate && config.targetFrameRate > 0)
+            {
+                try
+                {
+                    if (!s_savedTargetFrameRateValid)
+                    {
+                        s_savedTargetFrameRate = Application.targetFrameRate;
+                        s_savedTargetFrameRateValid = true;
+                    }
+                    if (Application.targetFrameRate != config.targetFrameRate)
+                    {
+                        Application.targetFrameRate = config.targetFrameRate;
+                        Log($"Editor Play 限帧 targetFrameRate → {config.targetFrameRate}（纯运行时，退出还原）");
+                    }
+                }
+                catch (Exception e)
+                {
+                    Log($"设置 targetFrameRate 失败：{e.Message}");
+                }
             }
         }
 
@@ -582,15 +687,17 @@ namespace Performance.MacGPU
             if (inst == null || inst.config == null)
                 return;
             MacMetalBufferGuard.ApplyForCamera(inst.config);
-#if UNITY_EDITOR
-            // 项目自己的画质系统（GraphicsSettingsController）会在启动时把档位写回去。
-            // 只在开头两次校正（第 120 / 300 帧），避免和它每帧来回打架 ——
-            // 改 qualityLevel 会触发整个预计算池重建（2GB 级），反复重建比不降档更糟。
-            if (inst.config.cloudPrecomputeTier > 0 && (Time.frameCount == 120 || Time.frameCount == 300))
+            if (inst.config.disableVolumetricClouds)
             {
-                try { ApplyCloudPrecomputeCap(inst.config.cloudPrecomputeTier); } catch { }
+                ApplyCloudDisable();
             }
-#endif
+            else
+            {
+                int load = inst._cloudLoad > 0
+                    ? inst._cloudLoad
+                    : Mathf.Clamp(inst.config.cloudInitialLoadPerFrame, 1, Mathf.Max(1, inst.config.cloudLoadPerFrameMax));
+                EnforceCloudBudgetPreRender(inst.config, load);
+            }
         }
 
         // ── 还原 ─────────────────────────────────────────────────────────────
@@ -600,9 +707,35 @@ namespace Performance.MacGPU
             if (_restored)
                 return;
             _restored = true;
+            ResetCloudState();
+            RestoreRuntimeSettings();
             MacQualityProfile.Restore();
             MacMetalBufferGuard.Dispose();
             Log("已还原内存态改动（资产文件未被修改）");
+        }
+
+        private static void RestoreRuntimeSettings()
+        {
+            if (s_savedLogStackTraceValid)
+            {
+                s_savedLogStackTraceValid = false;
+                try { Application.SetStackTraceLogType(LogType.Log, s_savedLogStackTrace); } catch { }
+            }
+            if (s_savedTargetFrameRateValid)
+            {
+                s_savedTargetFrameRateValid = false;
+                try { Application.targetFrameRate = s_savedTargetFrameRate; } catch { }
+            }
+            if (s_savedStreamingValid)
+            {
+                s_savedStreamingValid = false;
+                try
+                {
+                    QualitySettings.streamingMipmapsActive = s_savedStreamingActive;
+                    QualitySettings.streamingMipmapsMemoryBudget = s_savedStreamingBudget;
+                }
+                catch { }
+            }
         }
 
         // ── 报告 ─────────────────────────────────────────────────────────────
@@ -643,23 +776,33 @@ namespace Performance.MacGPU
 
         // ── 心跳（外部 watchdog 用）───────────────────────────────────────────
 
+        private static string StateDirPath()
+        {
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.Personal),
+                "Library", "Application Support", C_STATE_DIR);
+        }
+
         private static void StartHeartbeat()
         {
-            if (s_heartbeatThread != null || !Application.isPlaying)
+            if (s_heartbeatThread != null)
                 return;
+            Interlocked.Exchange(ref s_lastMainThreadBeatUnix, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             s_heartbeatRunning = true;
             s_heartbeatThread = new Thread(() =>
             {
-                string dir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.Personal),
-                    "Library", "Application Support", C_STATE_DIR);
+                string dir = StateDirPath();
                 try { Directory.CreateDirectory(dir); } catch { }
                 string beat = Path.Combine(dir, "heartbeat");
                 while (s_heartbeatRunning)
                 {
-                    try { File.WriteAllText(beat, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString()); }
+                    try
+                    {
+                        long ts = Interlocked.Read(ref s_lastMainThreadBeatUnix);
+                        File.WriteAllText(beat, ts.ToString());
+                    }
                     catch { }
-                    Thread.Sleep(3000);
+                    Thread.Sleep(2000);
                 }
             })
             { IsBackground = true };
@@ -670,6 +813,13 @@ namespace Performance.MacGPU
         {
             s_heartbeatRunning = false;
             s_heartbeatThread = null;
+            try
+            {
+                string beat = Path.Combine(StateDirPath(), "heartbeat");
+                if (File.Exists(beat))
+                    File.Delete(beat);
+            }
+            catch { }
         }
 
         // ── 反射工具（只在初始化时用，不进每帧）─────────────────────────────────
@@ -763,21 +913,35 @@ namespace Performance.MacGPU
             Debug.Log("[MacGPUSafeGuard] 已在 Metal 上自动安装");
         }
 
-        // ── 体积云整体关闭（Mac/Metal）────────────────────────────────────────
-        // 体积云在 Metal 上不划算，直接不渲染：
-        //   World VDB 预计算的单帧体素量 = loadPerFrame × node³ × 每体素 8 步三线性 × 云实例数。
-        //   重地图高档 = 60 × 128³ = 1.26 亿体素/帧，M5 Pro 上一帧 7 分钟不返回，
-        //   主线程卡在 GfxDeviceClient::WaitForPendingPresent、渲染线程卡在 metal::PrepareEndFrame。
-        // 用公开 API ScriptableRendererFeature.SetActive(false)（纯内存写 m_Active），
-        // 再把 cloudsPrecomputeSettings.enable 关掉做双保险：既不烘焙也不追踪。
-        // 退出 Play 由 SessionState 里的资产快照还原（m_Active 一并写回）。
+        // ── 体积云预算与兜底关闭（Mac/Metal）──────────────────────────────────
+        // 之前整体关掉体积云是因为：
+        //   1. PrecomputeWorldVDBChunk.hlsl / WorldVDBCloudCore.hlsl 越界读在 Metal 返回垃圾值，导致 cloudCount 死循环；
+        //   2. ObjectVDBStoreSkyLighting 的 CAS 重试循环在 Metal SIMDgroup 下可能死锁；
+        //   3. 旧反射用 BindingFlags.Public 根本拿不到 internal 字段 cloudsPrecomputeSettings，且只在 120/300 帧压档，
+        //      第 1 帧仍按 128³×60 + 1GB 池派发把 GPU 干死在 WaitForPendingPresent。
+        // 现在通过 HLSL 补丁修掉死循环，并在每帧渲染前（含第 1 帧）用强类型直接锁死低档分块 + 1/8 降采样，
+        // 完整保留四层体积云（穹顶 / 铺底 / WorldVDB / ObjectVDB）；退出 Play 由资产快照还原，不写盘。
         private static readonly List<ScriptableRendererFeature> s_cloudFeatures =
             new List<ScriptableRendererFeature>(2);
+        private static VolumetricCloudsPrecomputeSettings s_cloudPrecompute;
+        private static VolumetricCloudsRayMarchingSettings s_cloudRayMarching;
         private static bool s_cloudDisabledLogged;
+        private static bool s_cloudCapLogged;
+
+        private static void ResetCloudState()
+        {
+            s_cloudFeatures.Clear();
+            s_cloudPrecompute = null;
+            s_cloudRayMarching = null;
+            s_cloudDisabledLogged = false;
+            s_cloudCapLogged = false;
+        }
 
         private static void EnsureCloudFeatures()
         {
             s_cloudFeatures.Clear();
+            s_cloudPrecompute = null;
+            s_cloudRayMarching = null;
             var asset = UniversalRenderPipeline.asset;
             if (asset == null) return;
             var field = typeof(UniversalRenderPipelineAsset).GetField("m_RendererDataList",
@@ -789,10 +953,46 @@ namespace Performance.MacGPU
                 foreach (var f in data.rendererFeatures)
                 {
                     if (f == null) continue;
-                    if (f.GetType().Name.Contains("VolumetricCloudsSystem"))
+                    if (f is VolumetricCloudsSystemRenderFeature || f.GetType().Name.Contains("VolumetricCloudsSystem"))
                         s_cloudFeatures.Add(f);
                 }
             }
+        }
+
+        private static VolumetricCloudsPrecomputeSettings GetCloudPrecomputeSettings()
+        {
+            if (s_cloudPrecompute != null) return s_cloudPrecompute;
+            if (s_cloudFeatures.Count == 0) EnsureCloudFeatures();
+            for (int i = 0; i < s_cloudFeatures.Count; i++)
+            {
+                var f = s_cloudFeatures[i];
+                if (f == null) continue;
+                var field = FindField(f.GetType(), "cloudsPrecomputeSettings");
+                if (field?.GetValue(f) is VolumetricCloudsPrecomputeSettings pre)
+                {
+                    s_cloudPrecompute = pre;
+                    return pre;
+                }
+            }
+            return null;
+        }
+
+        private static VolumetricCloudsRayMarchingSettings GetCloudRayMarchingSettings()
+        {
+            if (s_cloudRayMarching != null) return s_cloudRayMarching;
+            if (s_cloudFeatures.Count == 0) EnsureCloudFeatures();
+            for (int i = 0; i < s_cloudFeatures.Count; i++)
+            {
+                var f = s_cloudFeatures[i];
+                if (f == null) continue;
+                var field = FindField(f.GetType(), "cloudsRayMarchingSettings");
+                if (field?.GetValue(f) is VolumetricCloudsRayMarchingSettings rm)
+                {
+                    s_cloudRayMarching = rm;
+                    return rm;
+                }
+            }
+            return null;
         }
 
         /// <summary>关掉体积云 feature 与它的预计算。可重复调用；返回 true 表示这次真的改了状态。</summary>
@@ -808,12 +1008,12 @@ namespace Performance.MacGPU
                 try
                 {
                     if (f.isActive) { f.SetActive(false); changed = true; }
-                    var p = f.GetType().GetField("cloudsPrecomputeSettings",
-                        BindingFlags.Public | BindingFlags.Instance);
-                    object settings = p?.GetValue(f);
-                    if (settings == null) continue;
-                    var e = settings.GetType().GetField("enable");
-                    if (e != null && (bool)e.GetValue(settings)) { e.SetValue(settings, false); changed = true; }
+                    var pre = FindField(f.GetType(), "cloudsPrecomputeSettings")?.GetValue(f) as VolumetricCloudsPrecomputeSettings;
+                    if (pre != null && pre.enable)
+                    {
+                        pre.enable = false;
+                        changed = true;
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -824,113 +1024,152 @@ namespace Performance.MacGPU
             if (changed && !s_cloudDisabledLogged)
             {
                 s_cloudDisabledLogged = true;
-                Debug.Log("[MacGPUSafeGuard] 已关闭体积云（VolumetricCloudsSystem）：Metal 上 World VDB 预计算"
-                          + "单帧体素量过大（重地图高档 1.26 亿/帧），会卡死在 GPU present 上。天空不再有体积云。");
+                Debug.Log("[MacGPUSafeGuard] 已按配置关闭体积云（disableVolumetricClouds=true）。");
             }
             return changed;
         }
 
-        // ── 体积云 World VDB 预计算降档（仅内存）──────────────────────────────
-        // 项目画质表（VolumetricCloudsQualityData）：
-        //   低 = 32³/块、15 块每帧；中 = 64³、30 块每帧；高 = 128³、60 块每帧。
-        // 一块 128³ 就是 210 万体素，每个体素朝天 8 步、每步按云实例数做三线性采样，
-        // 60 块/帧 ≈ 1.26 亿体素/帧 —— 独显能吞下，Apple GPU 吞不下。
-        // 实测（M5 Pro，进大世界地图 2007）：主线程 TickTimer → GUIView::DoPaint →
-        //   GfxDeviceClient::WaitForPendingPresent 永久等待，渲染线程 MetalWindow::EndRendering →
-        //   metal::PrepareEndFrame 等信号量，GPU Device/Renderer Utilization 100%、Tiler 0%，
-        //   7 分钟没有任何一帧结束。表现就是"进游戏卡住"。
-        // 这里只改 VolumetricCloudsPrecomputeSettings（运行时对象）的四个字段，不碰资产文件；
-        // 退出 Play 由 RestoreRenderAssets 按进 Play 前的快照一并写回。
-        private static object s_cloudPrecompute;
-        private static int s_cloudAppliedTier = -1;
-
-        private static object FindCloudPrecomputeSettings()
+        /// <summary>
+        /// 每帧渲染前（含第 1 帧）强类型压低体积云预计算与 RayMarch 预算，防止 GraphicsSettingsController
+        /// 把画质写回高档后首帧按 128³×60 派发到 Metal。
+        /// </summary>
+        internal static void EnforceCloudBudgetPreRender(MacGPUConfig cfg, int adaptiveLoad)
         {
-            var asset = UniversalRenderPipeline.asset;
-            if (asset == null) return null;
-            var field = typeof(UniversalRenderPipelineAsset).GetField("m_RendererDataList",
-                BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance);
-            if (!(field?.GetValue(asset) is ScriptableRendererData[] datas)) return null;
-            foreach (var data in datas)
+            if (cfg != null && cfg.disableVolumetricClouds)
             {
-                if (data == null || data.rendererFeatures == null) continue;
-                foreach (var f in data.rendererFeatures)
-                {
-                    if (f == null) continue;
-                    if (!f.GetType().Name.Contains("VolumetricCloudsSystem")) continue;
-                    var p = f.GetType().GetField("cloudsPrecomputeSettings",
-                        BindingFlags.Public | BindingFlags.Instance);
-                    if (p != null) return p.GetValue(f);
-                }
+                ApplyCloudDisable();
+                return;
             }
-            return null;
-        }
 
-        /// <summary>读当前 loadPerFrame（自适应起点用）。</summary>
-        private static int ReadCloudLoadPerFrame(int fallback)
-        {
-            if (s_cloudPrecompute == null) s_cloudPrecompute = FindCloudPrecomputeSettings();
-            object s = s_cloudPrecompute;
-            if (s == null) return fallback;
-            var f = s.GetType().GetField("loadPerFrame");
-            if (f == null) return fallback;
-            try { return Convert.ToInt32(f.GetValue(s)); } catch { return fallback; }
-        }
-
-        /// <summary>只写 loadPerFrame（不碰 qualityLevel，因此不会触发 pool 重建），供自适应调用。</summary>
-        private static bool ApplyCloudLoadPerFrame(int value)
-        {
-            if (s_cloudPrecompute == null) s_cloudPrecompute = FindCloudPrecomputeSettings();
-            object s = s_cloudPrecompute;
-            if (s == null) return false;
-            var f = s.GetType().GetField("loadPerFrame");
-            if (f == null) return false;
-            if (Convert.ToInt32(f.GetValue(s)) == value) return false;
-            f.SetValue(s, value);
-            return true;
-        }
-
-        /// <summary>tier: 0=不干预，1=低档，2=中档。可重复调用，值已经是目标时直接返回。</summary>
-        internal static void ApplyCloudPrecomputeCap(int tier)
-        {
-            if (tier <= 0) return;
-            if (s_cloudPrecompute == null) s_cloudPrecompute = FindCloudPrecomputeSettings();
-            object s = s_cloudPrecompute;
-            if (s == null) return;
-
-            int loadPerFrame = tier == 1 ? 15 : 30;
-            int nodeNums     = tier == 1 ? 32 : 64;
-            const float nodeSize = 4f;                 // 低/中档的格距都是 4 米
-            int quality      = tier == 1 ? 2 : 1;      // QUALITY_LEVEL: High=0, Mid=1, Low=2
-
-            var t = s.GetType();
-            var fLoad = t.GetField("loadPerFrame");
-            var fNode = t.GetField("nodeNumPerChunk");
-            var fSize = t.GetField("level0NodeSize");
-            var fQual = t.GetField("qualityLevel");
-            if (fLoad == null || fNode == null || fQual == null) return;
-
-            int oldLoad = Convert.ToInt32(fLoad.GetValue(s));
-            int oldNode = Convert.ToInt32(fNode.GetValue(s));
-            int oldQual = Convert.ToInt32(fQual.GetValue(s));
-            if (oldLoad == loadPerFrame && oldNode == nodeNums && oldQual == quality) return;
-
-            fLoad.SetValue(s, loadPerFrame);
-            fNode.SetValue(s, Enum.ToObject(fNode.FieldType, nodeNums));
-            fSize?.SetValue(s, nodeSize);
-            fQual.SetValue(s, Enum.ToObject(fQual.FieldType, quality));
-
-            if (s_cloudAppliedTier != tier)
+            if (s_cloudFeatures.Count == 0) EnsureCloudFeatures();
+            bool anyActive = false;
+            for (int i = 0; i < s_cloudFeatures.Count; i++)
             {
-                s_cloudAppliedTier = tier;
-                Debug.Log($"[MacGPUSafeGuard] 体积云 World VDB 预计算降到{(tier == 1 ? "低" : "中")}档（仅内存）："
-                          + $"每帧块数 {oldLoad}→{loadPerFrame}，每块 {oldNode}³→{nodeNums}³，格距→{nodeSize} 米，"
-                          + $"画质枚举 {oldQual}→{quality}。高档在 Mac 上一帧要算上亿体素，会死在 GPU present 上。");
+                var f = s_cloudFeatures[i];
+                if (f == null) continue;
+                if (!f.isActive)
+                    f.SetActive(true);
+                if (f.isActive)
+                    anyActive = true;
+            }
+            if (VolumetricCloudsSystemRenderFeature.ConfigOff)
+                VolumetricCloudsSystemRenderFeature.ConfigOff = false;
+
+            var pre = GetCloudPrecomputeSettings();
+            var rm = GetCloudRayMarchingSettings();
+            if (pre == null && rm == null) return;
+
+            int tier = cfg != null ? cfg.cloudPrecomputeTier : 1;
+            int maxLoad = cfg != null ? Mathf.Max(1, cfg.cloudLoadPerFrameMax) : 8;
+            int targetLoad = Mathf.Clamp(adaptiveLoad, 1, maxLoad);
+            int maxLightSteps = cfg != null ? Mathf.Clamp(cfg.cloudMaxLightSteps, 2, 16) : 6;
+            int maxObjBakes = cfg != null ? Mathf.Clamp(cfg.cloudMaxObjectVdbBakesPerFrame, 1, 10) : 2;
+            bool worldVdbOff = cfg != null && cfg.disableWorldVdbOnly;
+
+            int oldLoad = pre != null ? pre.loadPerFrame : 0;
+            int oldNode = pre != null ? (int)pre.nodeNumPerChunk : 0;
+            var oldQual = pre != null ? pre.qualityLevel : VolumetricCloudsPrecomputeSettings.QUALITY_LEVEL.High;
+            var oldDs = rm != null ? rm.downSampleMode : CloudsDownSampleMode.Half;
+
+            if (pre != null)
+            {
+                if (!pre.enable)
+                    pre.enable = true;
+                if (tier == 1)
+                {
+                    pre.nodeNumPerChunk = VolumetricCloudsPrecomputeSettings.NODE_NUMS._32;
+                    pre.level0NodeSize = 4f;
+                    pre.qualityLevel = VolumetricCloudsPrecomputeSettings.QUALITY_LEVEL.Low;
+                }
+                else if (tier == 2)
+                {
+                    pre.nodeNumPerChunk = VolumetricCloudsPrecomputeSettings.NODE_NUMS._64;
+                    pre.level0NodeSize = 4f;
+                    pre.qualityLevel = VolumetricCloudsPrecomputeSettings.QUALITY_LEVEL.Mid;
+                }
+                if (pre.loadPerFrame > targetLoad)
+                    pre.loadPerFrame = targetLoad;
+                if (pre.objectVdbLightingBakesPerFrame > maxObjBakes)
+                    pre.objectVdbLightingBakesPerFrame = maxObjBakes;
+            }
+
+            if (rm != null)
+            {
+                if (worldVdbOff)
+                    rm.worldVdbEnable = false;
+                if ((int)rm.downSampleMode < (int)CloudsDownSampleMode.Eight)
+                    rm.downSampleMode = CloudsDownSampleMode.Eight;
+                if (rm.domeNumPrimarySteps > 128) rm.domeNumPrimarySteps = 128;
+                if (rm.pavingNumPrimarySteps > 256) rm.pavingNumPrimarySteps = 256;
+                if (rm.worldVdbNumPrimarySteps > 256) rm.worldVdbNumPrimarySteps = 256;
+                if (rm.objectVdbMaxPrimarySteps > 128) rm.objectVdbMaxPrimarySteps = 128;
+                if (rm.domeNumLightSteps > maxLightSteps) rm.domeNumLightSteps = maxLightSteps;
+                if (rm.pavingNumLightSteps > maxLightSteps) rm.pavingNumLightSteps = maxLightSteps;
+                if (rm.worldVdbNumLightSteps > maxLightSteps) rm.worldVdbNumLightSteps = maxLightSteps;
+                if (rm.objectVdbMaxLightSteps > maxLightSteps) rm.objectVdbMaxLightSteps = maxLightSteps;
+            }
+
+            if (!s_cloudCapLogged)
+            {
+                s_cloudCapLogged = true;
+                Debug.Log($"[MacGPUSafeGuard] 已启用 Mac 体积云四层适配（仅内存）："
+                          + $"active={anyActive}, 预计算 tier={tier}({oldNode}³→{(pre != null ? (int)pre.nodeNumPerChunk : 0)}³, "
+                          + $"qual {oldQual}→{(pre != null ? pre.qualityLevel.ToString() : "-")}, "
+                          + $"load/frame {oldLoad}→{(pre != null ? pre.loadPerFrame : 0)}), "
+                          + $"追踪降采样 {oldDs}→{(rm != null ? rm.downSampleMode.ToString() : "-")}, "
+                          + $"光步≤{maxLightSteps}, worldVdbOff={worldVdbOff}");
             }
         }
 
 #if UNITY_EDITOR
         // ── Editor：进 Play 前后维护生命周期与心跳 ─────────────────────────────
+
+        private const string C_AUTOREFRESH_LOCK_KEY = "XYY_Mac_Helper.AutoRefreshDisallowed";
+
+        private static void WritePlayModeState(string state)
+        {
+            try
+            {
+                string dir = StateDirPath();
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "playmode_state"), state);
+            }
+            catch { }
+        }
+
+        private static void LockAutoRefreshForPlayMode()
+        {
+            if (SessionState.GetBool(C_AUTOREFRESH_LOCK_KEY, false))
+                return;
+            try
+            {
+                AssetDatabase.DisallowAutoRefresh();
+                SessionState.SetBool(C_AUTOREFRESH_LOCK_KEY, true);
+            }
+            catch { }
+        }
+
+        private static void UnlockAutoRefreshFromPlayMode()
+        {
+            if (!SessionState.GetBool(C_AUTOREFRESH_LOCK_KEY, false))
+                return;
+            SessionState.EraseBool(C_AUTOREFRESH_LOCK_KEY);
+            try
+            {
+                AssetDatabase.AllowAutoRefresh();
+            }
+            catch { }
+        }
+
+        private static void OnEditorQuitting()
+        {
+            StopHeartbeat();
+            WritePlayModeState("editmode");
+            UnlockAutoRefreshFromPlayMode();
+            ResetCloudState();
+            RestoreRuntimeSettings();
+            RestoreRenderAssets();
+        }
 
         [InitializeOnLoadMethod]
         private static void RegisterEditorHooks()
@@ -940,25 +1179,18 @@ namespace Performance.MacGPU
 
             EditorApplication.playModeStateChanged -= OnPlayModeChanged;
             EditorApplication.playModeStateChanged += OnPlayModeChanged;
-            EditorApplication.quitting -= RestoreRenderAssets;
-            EditorApplication.quitting += RestoreRenderAssets;
+            EditorApplication.quitting -= OnEditorQuitting;
+            EditorApplication.quitting += OnEditorQuitting;
 
             // 退出 Play 后的 domain reload 可能晚于 EnteredEditMode 事件，回调会被错过。
             // 只要已经回到 Edit 且 SessionState 里还有快照，就在这里补做一次还原。
             if (!EditorApplication.isPlayingOrWillChangePlaymode)
-                EditorApplication.delayCall += RestoreRenderAssets;
-
-            // 清掉上一次异常退出留下的标记
-            try
             {
-                string dir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.Personal),
-                    "Library", "Application Support", C_STATE_DIR);
-                Directory.CreateDirectory(dir);
-                string state = Path.Combine(dir, "playmode_state");
-                File.WriteAllText(state, "editmode");
+                EditorApplication.delayCall += RestoreRenderAssets;
+                UnlockAutoRefreshFromPlayMode();
+                StopHeartbeat();
+                WritePlayModeState("editmode");
             }
-            catch { }
         }
 
         private static void OnPlayModeChanged(PlayModeStateChange change)
@@ -967,24 +1199,42 @@ namespace Performance.MacGPU
             {
                 case PlayModeStateChange.ExitingEditMode:
                     SnapshotRenderAssets();
+                    ResetCloudState();
                     try
                     {
-                        bool disable = s_instance == null || s_instance.config == null || s_instance.config.disableVolumetricClouds;
-                        if (disable) ApplyCloudDisable();
-                        else ApplyCloudPrecomputeCap(s_instance.config.cloudPrecomputeTier);
+                        var cfg = s_instance != null ? s_instance.config : null;
+                        bool disable = cfg != null && cfg.disableVolumetricClouds;
+                        if (disable)
+                            ApplyCloudDisable();
+                        else
+                            EnforceCloudBudgetPreRender(cfg, cfg != null ? cfg.cloudInitialLoadPerFrame : 2);
                     }
                     catch { }
+                    break;
+                case PlayModeStateChange.EnteredPlayMode:
+                    WritePlayModeState("playmode");
                     StartHeartbeat();
+                    if (s_instance == null || s_instance.config == null || s_instance.config.disallowAutoRefreshInPlayMode)
+                        LockAutoRefreshForPlayMode();
                     break;
                 case PlayModeStateChange.ExitingPlayMode:
                     StopHeartbeat();
+                    WritePlayModeState("editmode");
+                    UnlockAutoRefreshFromPlayMode();
+                    ResetCloudState();
+                    RestoreRuntimeSettings();
                     // 退出 Play 时把档位还原，别把编辑器里的内存态带走
                     try { MacQualityProfile.Restore(); } catch { }
+                    RestoreRenderAssets(false);
                     break;
                 case PlayModeStateChange.EnteredEditMode:
                     StopHeartbeat();
+                    WritePlayModeState("editmode");
+                    UnlockAutoRefreshFromPlayMode();
+                    ResetCloudState();
+                    RestoreRuntimeSettings();
                     try { MacQualityProfile.Restore(); } catch { }
-                    RestoreRenderAssets();
+                    RestoreRenderAssets(true);
                     break;
             }
         }
@@ -1023,8 +1273,14 @@ namespace Performance.MacGPU
 
         private static void RestoreRenderAssets()
         {
+            RestoreRenderAssets(true);
+        }
+
+        private static void RestoreRenderAssets(bool eraseSnapshot)
+        {
             string raw = SessionState.GetString(C_SNAPSHOT_KEY, "");
-            SessionState.EraseString(C_SNAPSHOT_KEY);
+            if (eraseSnapshot)
+                SessionState.EraseString(C_SNAPSHOT_KEY);
             if (string.IsNullOrEmpty(raw))
                 return;
 

@@ -1,0 +1,32 @@
+[
+ {
+  "id": "worldvdb-precompute-bounds-guard",
+  "relativePath": "UserPackages/com.unity.render-pipelines.universal@14.0.12/Shaders/RendererFeatures/VolumetricCloudsSystem/WorldVDB/Chunk/PrecomputeWorldVDBChunk.hlsl",
+  "rules": [
+   {
+    "find": "PrecomputeWorldVDBChunkCloudInfo SampleTriplinearDensityImpl4WithYRange(float3 position, float3 bboxMin)\n{\n    uint3 idx = uint3((position - bboxMin) / _BaseShapeSize);\n    idx.x = idx.y * _BaseShapeDim.z * _BaseShapeDim.x + idx.z * _BaseShapeDim.x + idx.x;\n    AbsorbIdx absorbIdx = _AbsorbIdxBuffer[idx.x];\n\n    uint instanceStartIndex = absorbIdx.instanceStartIndex;\n    uint cloudCount = _InstanceIndexBuffer[instanceStartIndex];\n\n    PrecomputeWorldVDBChunkCloudInfo o;\n    o.density = 0;\n    o.densityScale = 0;\n    o.boundsMinY = 0;\n    o.boundsMaxY = 0;",
+    "replace": "PrecomputeWorldVDBChunkCloudInfo SampleTriplinearDensityImpl4WithYRange(float3 position, float3 bboxMin)\n{\n    PrecomputeWorldVDBChunkCloudInfo o;\n    o.density = 0;\n    o.densityScale = 0;\n    o.boundsMinY = 0;\n    o.boundsMaxY = 0;\n\n    // [XYY_Mac_Helper] Metal 下 StructuredBuffer 越界读会返回垃圾值而非 0，导致 cloudCount 变成几十亿引起 GPU 死循环。\n    // 注意：Unity 2022.3 HLSLcc Metal 后端不支持 StructuredBuffer.GetDimensions()，须纯算术判界并限制单格最大云数。\n    int3 baseDim = int3(_BaseShapeDim);\n    if (any(baseDim <= 0) || any(_BaseShapeSize <= 0.0))\n        return o;\n    int3 cell = int3(floor((position - bboxMin) / _BaseShapeSize));\n    if (any(cell < 0) || any(cell >= baseDim))\n        return o;\n\n    uint flatIdx = (uint)(cell.y * baseDim.z * baseDim.x + cell.z * baseDim.x + cell.x);\n    AbsorbIdx absorbIdx = _AbsorbIdxBuffer[flatIdx];\n    uint instanceStartIndex = absorbIdx.instanceStartIndex;\n    if (instanceStartIndex == 0u)\n        return o;\n\n    uint cloudCount = min(_InstanceIndexBuffer[instanceStartIndex], 128u);"
+   }
+  ]
+ },
+ {
+  "id": "worldvdb-core-bounds-guard",
+  "relativePath": "UserPackages/com.unity.render-pipelines.universal@14.0.12/Shaders/RendererFeatures/VolumetricCloudsSystem/WorldVDB/Common/WorldVDBCloudCore.hlsl",
+  "rules": [
+   {
+    "find": "CloudInfo SampleTriplinearDensityImpl4(\n    float3 position,\n    float3 bboxMin)\n{\n    uint3 idx = uint3((position - bboxMin) / _BaseShapeSize);\n    idx.x = idx.y * _BaseShapeDim.z * _BaseShapeDim.x + idx.z * _BaseShapeDim.x + idx.x;\n    AbsorbIdx absorbIdx = _AbsorbIdxBuffer[idx.x];\n\n    uint instanceStartIndex = absorbIdx.instanceStartIndex;\n    uint cloudCount = _InstanceIndexBuffer[instanceStartIndex];\n\n    CloudInfo o;\n    o.density = 0.0;\n    o.densityScale = 0.0;\n    o.boundsMinY = 0.0;\n    o.boundsMaxY = 0.0;\n    o.emptySkipDistance = 0.0;",
+    "replace": "CloudInfo SampleTriplinearDensityImpl4(\n    float3 position,\n    float3 bboxMin)\n{\n    CloudInfo o;\n    o.density = 0.0;\n    o.densityScale = 0.0;\n    o.boundsMinY = 0.0;\n    o.boundsMaxY = 0.0;\n    o.emptySkipDistance = 0.0;\n\n    // [XYY_Mac_Helper] Metal 下 StructuredBuffer 越界读会返回垃圾值而非 0，导致 cloudCount 变成几十亿引起 GPU 死循环。\n    // 注意：Unity 2022.3 HLSLcc Metal 后端不支持 StructuredBuffer.GetDimensions()，须纯算术判界并限制单格最大云数。\n    uint instanceStartIndex = 0u;\n    uint cloudCount = 0u;\n    int3 baseDim = int3(_BaseShapeDim);\n    if (all(baseDim > 0) && all(_BaseShapeSize > 0.0))\n    {\n        int3 cell = int3(floor((position - bboxMin) / _BaseShapeSize));\n        if (all(cell >= 0) && all(cell < baseDim))\n        {\n            uint flatIdx = (uint)(cell.y * baseDim.z * baseDim.x + cell.z * baseDim.x + cell.x);\n            instanceStartIndex = _AbsorbIdxBuffer[flatIdx].instanceStartIndex;\n            if (instanceStartIndex > 0u)\n            {\n                cloudCount = min(_InstanceIndexBuffer[instanceStartIndex], 128u);\n            }\n        }\n    }"
+   }
+  ]
+ },
+ {
+  "id": "objectvdb-sky-lockfree-store",
+  "relativePath": "UserPackages/com.unity.render-pipelines.universal@14.0.12/Shaders/RendererFeatures/VolumetricCloudsSystem/Trace/VolumetricCloudsObjectVDBLighting.hlsl",
+  "rules": [
+   {
+    "find": "    uint mask = 0xffu << shift;\n    uint expected;\n    uint original;\n    do\n    {\n        expected = _ObjectVDBSkyLightingAtlas[wordIndex];\n        uint updated = (expected & ~mask) | (packedByte << shift);\n        InterlockedCompareExchange(\n            _ObjectVDBSkyLightingAtlas[wordIndex],\n            expected,\n            updated,\n            original);\n    }\n    while (original != expected);",
+    "replace": "    uint mask = 0xffu << shift;\n    // [XYY_Mac_Helper] Metal 32-wide SIMDgroup 下同一 word 的 CAS 重试循环可能死锁。\n    // 四个相邻体素各占互不重叠的 8 bit，用无锁 InterlockedAnd + InterlockedOr 等价且不会死循环。\n    InterlockedAnd(_ObjectVDBSkyLightingAtlas[wordIndex], ~mask);\n    InterlockedOr(_ObjectVDBSkyLightingAtlas[wordIndex], packedByte << shift);"
+   }
+  ]
+ }
+]
