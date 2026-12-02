@@ -919,7 +919,7 @@ namespace Performance.MacGPU
         //   2. ObjectVDBStoreSkyLighting 的 CAS 重试循环在 Metal SIMDgroup 下可能死锁；
         //   3. 旧反射用 BindingFlags.Public 根本拿不到 internal 字段 cloudsPrecomputeSettings，且只在 120/300 帧压档，
         //      第 1 帧仍按 128³×60 + 1GB 池派发把 GPU 干死在 WaitForPendingPresent。
-        // 现在通过 HLSL 补丁修掉死循环，并在每帧渲染前（含第 1 帧）用强类型直接锁死低档分块 + 1/8 降采样，
+        // 现在通过 HLSL 补丁修掉死循环，并在每帧渲染前（含第 1 帧）用强类型直接锁死低档分块 + 1/4 降采样，
         // 完整保留四层体积云（穹顶 / 铺底 / WorldVDB / ObjectVDB）；退出 Play 由资产快照还原，不写盘。
         private static readonly List<ScriptableRendererFeature> s_cloudFeatures =
             new List<ScriptableRendererFeature>(2);
@@ -1089,6 +1089,10 @@ namespace Performance.MacGPU
                 }
                 if (pre.loadPerFrame > targetLoad)
                     pre.loadPerFrame = targetLoad;
+                // 相机旋转时 ObjectVDBGpuManager.SelectInstances 会触发全图集 wordOffset 重排并将所有已烘焙槽位标记未烘焙，
+                // 导致可见 3D ObjectVDB 云在预计算烘焙与实时光照间交替闪跳；关闭预计算后统一走实时光照可彻底消除。
+                if (pre.objectVdbLightingEnable)
+                    pre.objectVdbLightingEnable = false;
                 if (pre.objectVdbLightingBakesPerFrame > maxObjBakes)
                     pre.objectVdbLightingBakesPerFrame = maxObjBakes;
             }
@@ -1097,8 +1101,10 @@ namespace Performance.MacGPU
             {
                 if (worldVdbOff)
                     rm.worldVdbEnable = false;
-                if ((int)rm.downSampleMode < (int)CloudsDownSampleMode.Eight)
-                    rm.downSampleMode = CloudsDownSampleMode.Eight;
+                // 1/8 降采样每像素 16 帧才重追一次且仅 4 个蓝噪声样本，叠加 ghostingReduction 极易闪烁；
+                // M5 Pro GPU 余量充足，统一锁 1/4（4 帧收敛 + 16 蓝噪声样本，对齐高档桌面路径）消除时域闪烁。
+                if (rm.downSampleMode != CloudsDownSampleMode.Quarter)
+                    rm.downSampleMode = CloudsDownSampleMode.Quarter;
                 if (rm.domeNumPrimarySteps > 128) rm.domeNumPrimarySteps = 128;
                 if (rm.pavingNumPrimarySteps > 256) rm.pavingNumPrimarySteps = 256;
                 if (rm.worldVdbNumPrimarySteps > 256) rm.worldVdbNumPrimarySteps = 256;
@@ -1106,7 +1112,9 @@ namespace Performance.MacGPU
                 if (rm.domeNumLightSteps > maxLightSteps) rm.domeNumLightSteps = maxLightSteps;
                 if (rm.pavingNumLightSteps > maxLightSteps) rm.pavingNumLightSteps = maxLightSteps;
                 if (rm.worldVdbNumLightSteps > maxLightSteps) rm.worldVdbNumLightSteps = maxLightSteps;
-                if (rm.objectVdbMaxLightSteps > maxLightSteps) rm.objectVdbMaxLightSteps = maxLightSteps;
+                int objVdbLightSteps = Mathf.Max(maxLightSteps, 8);
+                if (rm.objectVdbMaxLightSteps > objVdbLightSteps) rm.objectVdbMaxLightSteps = objVdbLightSteps;
+                if (rm.objectVdbShadowSampleInterval < 2) rm.objectVdbShadowSampleInterval = 2;
             }
 
             if (!s_cloudCapLogged)
@@ -1115,7 +1123,8 @@ namespace Performance.MacGPU
                 Debug.Log($"[MacGPUSafeGuard] 已启用 Mac 体积云四层适配（仅内存）："
                           + $"active={anyActive}, 预计算 tier={tier}({oldNode}³→{(pre != null ? (int)pre.nodeNumPerChunk : 0)}³, "
                           + $"qual {oldQual}→{(pre != null ? pre.qualityLevel.ToString() : "-")}, "
-                          + $"load/frame {oldLoad}→{(pre != null ? pre.loadPerFrame : 0)}), "
+                          + $"load/frame {oldLoad}→{(pre != null ? pre.loadPerFrame : 0)}, "
+                          + $"objVdbPreLight={(pre != null && pre.objectVdbLightingEnable)}), "
                           + $"追踪降采样 {oldDs}→{(rm != null ? rm.downSampleMode.ToString() : "-")}, "
                           + $"光步≤{maxLightSteps}, worldVdbOff={worldVdbOff}");
             }

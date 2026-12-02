@@ -1,5 +1,27 @@
 # XYY_Mac_Helper Changelog
 
+## v2.9.3 - 2026-12-02 - 修复 macOS/Metal 体积云静止与转视角闪烁
+
+### 根因定位
+
+- **静止闪烁（WorldVDB 未加载分块越界与重投影 NaN 污染）**：
+  - `WorldVDBCloudCore.hlsl`（`ResolvePrecomputeWorldVDBChunkAddr`）中未加载分块的 `chunk_buffer_id == -1`，原 `!any(half2(step(0, chunk_buffer_id), _PrecomputeWorldVDBChunkMaskAndOffsetBuffer[chunk_buffer_id * 4]))` 在 Metal 下仍会读取 `buffer[-4]` 越界垃圾值并绕过早退，导致未加载块读到随机密度/光照。
+  - `VolumetricCloudsReprojection.hlsl`（`ClipCloudsToRegion`）在 3x3 邻域色差平坦（`extents == 0`）时触发 `0/0 = NaN` 或 `Inf`，进入 `0.95` 权重的时域历史缓冲后引发持久块状闪烁。
+  - 内存锁定的 `CloudsDownSampleMode.Eight`（16 帧棋盘周期、每像素仅 4 个蓝噪声样本）叠加 `ghostingReduction` 进一步放大低频亮度噪点。
+- **转视角全云明暗/颜色闪跳（ObjectVDB 光照图集全量失效）**：
+  - 转动视角时只要任意一朵 `ObjectVDB` 云进出视锥侧平面，`ObjectVDBGpuManager.SelectInstances()` 返回 `true` → `UploadInstances()` 将偏移重置为 `-1` → `ObjectVDBLightingAtlas.PackSlots()` 检测到任意 `wordOffset` 变化即把所有可见槽位标记 `dirty = true; baked = false`。
+  - 叠加 `Low` 档图集容量缩减与每帧 2 次烘焙预算，导致所有可见 3D ObjectVDB 云在预计算烘焙（12° 量化太阳光/LOD 网格/8-bit 朝天）与实时自阴影（6 步）之间反复切跳。
+
+### 修复
+
+- **HLSL 体积云 Metal 安全补丁（`Resources/patches/volumetric_clouds_metal.json`）**：
+  - `WorldVDBCloudCore.hlsl`（`ResolvePrecomputeWorldVDBChunkAddr`）：补齐 `chunk_size`、`chunk_nums`、`chunk_id` 越界保护，`chunk_buffer_id < 0` 先行返回后再读 `MaskAndOffsetBuffer`，并校验 `mask > 0`、`offset0 >= 0`、`level_id ∈ [0,8]` 及 `local_id`/`local_id_ceil` 钳制。
+  - `VolumetricCloudsReprojection.hlsl`（`ClipCloudsToRegion`）：为 `extents` 增加 `1e-6` 下限保护，并清洗非有限 `history` 值。
+  - `VolumetricCloudsReproject.compute`：写入历史纹理前对 `finalColor` / `finalCloudDepth` 做 `isnan`/`isinf` 清洗与 `alpha` 饱和截断。
+- **体积云运行时适配（`Resources/templates/MacGPUSafeGuard.cs`）**：
+  - `EnforceCloudBudgetPreRender` 将 `downSampleMode` 从 `Eight` 调整为 `Quarter`（4 帧收敛 + 16 蓝噪声样本），消除时域噪点闪烁。
+  - 强制内存态 `pre.objectVdbLightingEnable = false`，绕开转视角图集全量失效与烘焙/实时来回切换问题；同时将 ObjectVDB 实时光步保持在 `Mathf.Max(maxLightSteps, 8)` 并设置 `objectVdbShadowSampleInterval >= 2`。
+
 ## v2.9.2 - 2026-12-02 - 修复 macOS Wwise 音频无声、体积云高空穿云 Metal 挂死与 Watchdog v5 防误杀
 
 ### 根因定位
