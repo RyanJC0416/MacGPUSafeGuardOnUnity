@@ -1,0 +1,36 @@
+[
+ {
+  "id": "wwise-mac-basepath-windows",
+  "relativePath": "Assets/Wwise/API/Runtime/Handwritten/Mac/AkMacBasePathGetter.cs",
+  "rules": [
+   {
+    "find": "public partial class AkBasePathGetter\n{\n\tstatic string DefaultPlatformName = \"Mac\";\n}",
+    "replace": "public partial class AkBasePathGetter\n{\n\t// [XYY_Mac_Helper] 项目 wwise.wproj 仅生成 Windows/Android Bank（全量 Vorbis/PCM/ADPCM），无 Mac Bank；\n\t// macOS 原生 AkSoundEngine.bundle 与 DSP 插件可直接加载 Windows SoundBank。\n\tstatic string DefaultPlatformName = \"Windows\";\n}"
+   }
+  ]
+ },
+ {
+  "id": "wwise-mac-build-preprocessor",
+  "relativePath": "Assets/Wwise/MonoBehaviour/Editor/EditorPlatformHelpers/Mac/AkMacBuildPreprocessor.cs",
+  "rules": [
+   {
+    "find": "\t\tAkBuildPreprocessor.RegisterBuildTarget(UnityEditor.BuildTarget.StandaloneOSX, new AkBuildPreprocessor.PlatformConfiguration\n\t\t{\n\t\t\tWwisePlatformName = \"Mac\"\n\t\t});",
+    "replace": "\t\tAkBuildPreprocessor.RegisterBuildTarget(UnityEditor.BuildTarget.StandaloneOSX, new AkBuildPreprocessor.PlatformConfiguration\n\t\t{\n\t\t\t// [XYY_Mac_Helper] 打包/手动复制 SoundBank 时复用 Windows 平台产物\n\t\t\tWwisePlatformName = \"Windows\"\n\t\t});"
+   }
+  ]
+ },
+ {
+  "id": "wwise-proxy-mac-platform",
+  "relativePath": "Assets/Packages/Basic/Summer.Sound/Sound/WWiseProxy.cs",
+  "rules": [
+   {
+    "find": "                case BuildTarget.StandaloneWindows:\n                case BuildTarget.StandaloneWindows64:\n                    {\n                        platformName = \"Windows\";\n                        break;\n                    }",
+    "replace": "                case BuildTarget.StandaloneWindows:\n                case BuildTarget.StandaloneWindows64:\n                case BuildTarget.StandaloneOSX: // [XYY_Mac_Helper] 复用 Windows Bank\n                    {\n                        platformName = \"Windows\";\n                        break;\n                    }"
+   },
+   {
+    "find": "                case RuntimePlatform.OSXEditor:\n                case RuntimePlatform.OSXPlayer:\n                    platformName = \"Mac\";\n                    break;",
+    "replace": "                case RuntimePlatform.OSXEditor:\n                case RuntimePlatform.OSXPlayer:\n                    platformName = \"Windows\"; // [XYY_Mac_Helper] 复用 Windows Bank\n                    break;"
+   }
+  ]
+ }
+]

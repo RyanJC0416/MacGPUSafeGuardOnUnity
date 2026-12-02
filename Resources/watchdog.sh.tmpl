@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-# WATCHDOG_SCRIPT_VERSION=2
+# WATCHDOG_SCRIPT_VERSION=5
 
 PROJECT_PATH="@@PROJECT_PATH@@"
 UNITY_BIN="@@UNITY_BIN@@"
@@ -226,6 +226,13 @@ load_state() {
   fi
 }
 
+clear_stale_playmode_state() {
+  rm -f "$HEARTBEAT_PATH" "$PLAYMODE_FLAG" "$COMPILING_PATH"
+  if [ -f "$PLAYMODE_STATE_PATH" ]; then
+    printf 'editmode' > "$PLAYMODE_STATE_PATH" 2>/dev/null || true
+  fi
+}
+
 snapshot_and_kill() {
   local pid="$1"
   local reason="$2"
@@ -309,13 +316,14 @@ snapshot_and_kill() {
   else
     log "pid $pid exited after TERM"
   fi
+  clear_stale_playmode_state
 }
 
 monitor_loop() {
   # Cleanup function for temporary files
   cleanup_temps() {
     # Clean up any sample_check files from current or previous runs
-    find "$BASE_DIR" -maxdepth 1 -name "sample_check_*.txt" -type f -mmin +10 -delete 2>/dev/null || true
+    find "$BASE_DIR" -maxdepth 1 -name "sample_check_*" -type f -mmin +10 -delete 2>/dev/null || true
   }
   
   trap cleanup_temps EXIT
@@ -327,6 +335,7 @@ monitor_loop() {
     local pid
     pid=$(find_unity_pid)
     if [ -z "$pid" ]; then
+      clear_stale_playmode_state
       LAST_PID=""
       LAST_SIG_B64=""
       REPEAT_COUNT=0
@@ -342,6 +351,9 @@ monitor_loop() {
     fi
 
     if [ "$pid" != "$LAST_PID" ]; then
+      if [ -f "$HEARTBEAT_PATH" ] && [ "$(heartbeat_stale_seconds)" -ge 10 ]; then
+        clear_stale_playmode_state
+      fi
       LAST_PID="$pid"
       LAST_SIG_B64=""
       REPEAT_COUNT=0
@@ -398,29 +410,42 @@ monitor_loop() {
     if [ "$playmode" -eq 1 ] && [ -f "$HEARTBEAT_PATH" ]; then
       local hb_stale
       hb_stale=$(heartbeat_stale_seconds)
-      local hb_threshold=10
+      local hb_threshold=30
       if [ -f "$COMPILING_PATH" ]; then
-        hb_threshold=20
+        hb_threshold=45
       fi
+      local hb_hard_limit=90
       if [ "$hb_stale" -ge "$hb_threshold" ]; then
-        local tmp_sample
-        tmp_sample=$(mktemp "$BASE_DIR/sample_check_XXXXXX.txt")
+        local cpu_before tmp_sample cpu_after
+        cpu_before=$(cpu_time_of "$pid")
+        tmp_sample=$(mktemp "$BASE_DIR/sample_check_XXXXXX")
         sample "$pid" "$SAMPLE_SECONDS" 10 > "$tmp_sample" 2>&1 || true
         hb_stale=$(heartbeat_stale_seconds)
+        cpu_after=$(cpu_time_of "$pid")
+        local cpu_advancing=0
+        if [[ "$cpu_before" =~ ^[0-9]+$ ]] && [[ "$cpu_after" =~ ^[0-9]+$ ]]; then
+          if [ $((cpu_after - cpu_before)) -gt 50000000 ]; then
+            cpu_advancing=1
+          fi
+        fi
         if is_playmode_active && [ "$hb_stale" -ge "$hb_threshold" ]; then
-          snapshot_and_kill "$pid" "C# heartbeat stale for ${hb_stale}s (threshold=${hb_threshold}s)" "$tmp_sample"
-          rm -f "$tmp_sample"
-          LAST_PID=""
-          LAST_SIG_B64=""
-          REPEAT_COUNT=0
-          STAGNANT_COUNT=0
-          CPU_STAGNANT_COUNT=0
-          LAST_LOG_SIG="unknown"
-          LAST_CPU_TIME=""
-          LAST_CPU_TIME_AT_STAGNANT_START=""
-          write_state
-          sleep "$POLL_SECONDS"
-          continue
+          if [ "$cpu_advancing" -eq 1 ] && [ "$hb_stale" -lt "$hb_hard_limit" ]; then
+            log "heartbeat stale for ${hb_stale}s but cpu still advancing (${cpu_before} -> ${cpu_after}), skipping kill"
+          else
+            snapshot_and_kill "$pid" "C# heartbeat stale for ${hb_stale}s (threshold=${hb_threshold}s)" "$tmp_sample"
+            rm -f "$tmp_sample"
+            LAST_PID=""
+            LAST_SIG_B64=""
+            REPEAT_COUNT=0
+            STAGNANT_COUNT=0
+            CPU_STAGNANT_COUNT=0
+            LAST_LOG_SIG="unknown"
+            LAST_CPU_TIME=""
+            LAST_CPU_TIME_AT_STAGNANT_START=""
+            write_state
+            sleep "$POLL_SECONDS"
+            continue
+          fi
         fi
         rm -f "$tmp_sample"
       fi
@@ -441,7 +466,7 @@ monitor_loop() {
       fi
       if [ -n "$current_cpu_time" ] && [ "$current_cpu_time" = "$LAST_CPU_TIME_AT_STAGNANT_START" ]; then
         local tmp_sample
-        tmp_sample=$(mktemp "$BASE_DIR/sample_check_XXXXXX.txt")
+        tmp_sample=$(mktemp "$BASE_DIR/sample_check_XXXXXX")
         sample "$pid" "$SAMPLE_SECONDS" 10 > "$tmp_sample" 2>&1 || true
         snapshot_and_kill "$pid" "editor log stagnant for $((STAGNANT_COUNT * POLL_SECONDS))s in play mode (cpu stagnant)" "$tmp_sample"
         rm -f "$tmp_sample"
@@ -466,7 +491,7 @@ monitor_loop() {
     # Trigger 3: Play Mode CPU stagnant for >= REPEAT_THRESHOLD polls -> on-demand render stack check
     if [ "$playmode" -eq 1 ] && [ "$CPU_STAGNANT_COUNT" -ge "$REPEAT_THRESHOLD" ]; then
       local tmp_sample
-      tmp_sample=$(mktemp "$BASE_DIR/sample_check_XXXXXX.txt")
+      tmp_sample=$(mktemp "$BASE_DIR/sample_check_XXXXXX")
       sample "$pid" "$SAMPLE_SECONDS" 10 > "$tmp_sample" 2>&1 || true
       local sig
       sig=$(extract_signature "$tmp_sample")

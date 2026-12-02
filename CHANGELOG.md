@@ -1,5 +1,25 @@
 # XYY_Mac_Helper Changelog
 
+## v2.9.2 - 2026-12-02 - 修复 macOS Wwise 音频无声、体积云高空穿云 Metal 挂死与 Watchdog v5 防误杀
+
+### 根因定位
+
+- Wwise 工程（`dev/design/wwise/wwise.wproj`）仅配置了 `Windows` 与 `Android` 两个平台，没有配置 `Mac` 平台，`GeneratedSoundBanks/Mac/` 与 `StreamingAssets/Audio/GeneratedSoundBanks/Mac/` 下没有任何 `.bnk` 文件（导致 `Init.bnk` 找不到、`persist_bank` / `boss101` / `env_sfx` / `ingame` 等加载全部报 `AK_FileNotFound`，所有音效与 BGM 无声）。
+- `Windows` 平台的 SoundBank（`Media/*.wem` 经检查全量为 Vorbis `0xffff`，其余 Conversion Settings 也仅用 Vorbis/PCM/ADPCM，所用 DSP 仅 `AkTimeStretch` 且 Mac 侧已有 Universal `.bundle`）可被 macOS 原生 `AkSoundEngine.bundle` 直接解码加载。
+
+### 修复
+
+- **Wwise macOS 平台路径补丁（`Resources/patches/wwise_macos.json`）**：
+  - `AkMacBasePathGetter.cs`：将 `DefaultPlatformName` 从 `"Mac"` 指向 `"Windows"`（使 `AkBasePathGetter` 与 `AkWwiseInitializationSettings.ActivePlatformSettings` 正确命中 `GeneratedSoundBanks/Windows` 与 `Windows.asset`）。
+  - `AkMacBuildPreprocessor.cs`：将 `BuildTarget.StandaloneOSX` 的 `WwisePlatformName` 指向 `"Windows"`（使打包或手动复制 SoundBank 时同步复制 `Windows` 产物）。
+  - `WWiseProxy.cs`：将 `BuildTarget.StandaloneOSX` 与 `RuntimePlatform.OSXEditor`/`OSXPlayer` 映射到 `"Windows"`。
+- **体积云与看门狗加固（`Resources/patches/volumetric_clouds_metal.json` / `Resources/watchdog.sh.tmpl`）**：
+  - `WorldVDBCloudCore.hlsl`（`SampleWorldVDBEmptySkipDistance`）与 `DensityPreMask.compute` 补齐 `_BaseShapeDim`/`_BaseShapeSize` 判界、`instanceStartIndex > 0u` 检查与 `min(..., 128u)` 上限，修复飞入云层后 UDF 跳步越界触发 Metal GPU 挂死（`metal::PrepareEndFrame()` 阻塞）。
+  - `VolumetricCloudsRayMarch.hlsl`（`TraceVolumetricRay`）主循环增加单调硬上限 `guardIter` 与 `_SphereFarBakeTail` 前进下界，避免粗/精步回退死循环。
+  - 修复 `watchdog.sh.tmpl` v3 在 macOS BSD `mktemp` 下因后缀 `.txt` 导致 `File exists` 警告的问题。
+  - 修复 `watchdog.sh.tmpl` v4 在拦截/强杀 Play Mode 进程或无 Unity 进程时未清理残留 `heartbeat`/`playmode_state`，导致 Unity Hub 新拉起的编辑器在 2 秒后被误杀的问题。
+  - 升级 `watchdog.sh.tmpl` 至 v5：Trigger 1 心跳阈值由 `10s` 放宽至 `30s`（编译期 `45s`），并加入采样期间 CPU 进度判定与 `90s` 硬上限，避免进图初期 11–20 秒正常同步资产加载被误判卡死。
+
 ## v2.9.1 - 2026-12-02 - 修复 Metal 体积云 GPU 死循环与首帧过载，默认恢复四层体积云
 
 ### 根因定位
