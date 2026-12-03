@@ -1,49 +1,38 @@
 # XYY_Mac_Helper 同事上手指南
 
-让《逍遥游》Unity 工程在 Mac（Apple Silicon / Metal）上跑起来。
+让《逍遥游》Unity 工程及策划/客户端日常工作流在 Mac（Apple Silicon / Metal）上开箱即用。
 
-## 前提
+## 准备条件
 
 - macOS 15+，Apple Silicon
-- Unity **2022.3.62f2c1**（版本以工程 `ProjectSettings/ProjectVersion.txt` 为准）
-- 已用 P4V 或命令行配好 workspace，并能 `p4 sync` 工程（`p4 set` 里有 P4PORT / P4CLIENT / P4USER）
+- Unity **2022.3.62f2c1**（以工程 `ProjectSettings/ProjectVersion.txt` 为准）
+- 已配好 Perforce 命令行 / P4V（`p4 set` 可查到 `P4PORT` / `P4CLIENT` / `P4USER` 且已完成初始 `p4 sync`）
+- （可选）`.NET 8+ SDK`（用于自动编译 macOS 原生 `BinCmd` 与启动 Unity MCP `McpServer.dll`）
 
-## 四步
+## 五步上手
 
-1. 从 [Releases](https://github.com/RyanJC0416/XYY_Mac_Helper/releases/latest) 下载
-   `XYY_Mac_Helper.app.zip`，解压后**拖到 `/Applications/`**（不在这里会被系统隔离，自动更新用不了）。
-   第一次打开若提示"无法验证开发者"：右键 → 打开。
-2. 打开 App。它会自动读 `p4 set`、按 workspace 根目录找到 `client/unity`、按工程版本找 Unity。
-   顶部若提示"需要重新注入"属正常。路径没认对就去 **设置 → Unity / Perforce** 手动改。
-3. **设置 → 渲染适配 → 注入到工程**。
-   - 会写 5 个脚本 + 6 个 `.meta` 到 `Assets/scripts/Performance/`
-   - 会自动在 P4 里找一个描述含「Mac 适配」的 pending CL，没有就新建一个，把这 11 个文件 **opened for add**
-   - 同时会给 4 个工程自有文件打**局部补丁**（Perforce 工具 macOS 兼容、DataUnion 多值属性、Cutscene 视频平台限制）
-   - **只 checkout，永远不提交**。不要 submit 这个 CL——它的作用是让文件在 `p4 sync` / clean 时不被清掉
-   - CL 里的 15 个文件**全部能由 App 重建**。已实测：把 15 个文件全 revert、`sync -f` 回 depot 原样、
-     删掉注入文件之后，点一次注入就全部恢复，逐字节与原来一致。
-4. 打开 Unity（第一次会导入很久），进 Play。主窗口里建议把 **卡死监控** 打开。
+1. **安装 App**：从 [Releases](https://github.com/RyanJC0416/XYY_Mac_Helper/releases/latest) 下载 `XYY_Mac_Helper.app.zip`，解压后**拖入 `/Applications/`**（未放在此目录会触发系统隔离，导致应用内自动更新不可用；首次打开若提示未验证开发者，右键 → 打开）。
+2. **自动识别环境**：打开 `XYY_Mac_Helper`。App 会自动读取 `p4 set`、识别 Unity 工程根目录与匹配版本的 Editor；如需微调，切到左侧 **设置（`⌘,`）→ Unity / Perforce**。
+3. **一键完成 Mac 工程适配**：切到左侧 **Mac 适配（`⌘5`）**，点右上角主按钮（**注入到工程 / 立即打补丁**）：
+   - 会按 6 大模块写入 5 个 Metal 运行时脚本（含 `.meta`）并给 21 个跨平台文件（体积云 Metal Shader、BinTools、编辑器与 P4、Wwise 音频、Unity MCP，共 38 处锚点规则）打上局部补丁。
+   - 会自动查找（或新建）描述含「Mac 适配」的 pending CL 并纳入其中；**只 checkout，永远不提交**，防止 `p4 sync` / `clean` 将改动冲掉。
+   - **全部文件可由 App 幂等重建**：即便全量 `p4 revert` 并 `sync -f` 回 depot 原样，再次点击注入即可逐字节恢复。
+4. **开启守护并打开 Unity**：在 **总览（`⌘1`）** 打开 **卡死监控**（防止 Metal 卡死拖垮整机），随后打开 Unity 等待导入编译完成即可正常进 Play / 调试。
+5. **日常使用导表、提交与 TAPD 看板**：
+   - **导表工具（`⌘2`）**：修改 `original_excel/` 大表后，选表选 Sheet 点击 **导出并 Checkout**，即可生成零公式小表、`data.bytes` 并自动进 CL；也可开启 **BinTools 监听** 改表后 1 秒增量构建。
+   - **提交工具（`⌘3`）**：选中 Pending CL 查看 CheckServer 预检规则、做 **对比入库（Reconcile）**、预设 **同步更新** 或点 **开始测试 / 开始提交**。
+   - **TAPD 看板（`⌘4`）**：点击 **MCP 授权登录** 后即可拉取本人 Story / Task / Bug、一键开始/完成、复制 P4 关联描述，或点击右上角 **弹出浮窗** 常驻桌面；在提交工具中也可直接点 **关联 TAPD** 写入 CL 描述。
 
 ## 它对工程做了什么 / 没做什么
 
 | 做了 | 没做 |
 |---|---|
-| 运行时给 Metal 补上引擎没绑定的 StructuredBuffer（否则石头/地形/草会按视角消失） | 不改任何引擎包、shader、`urp_renderer.asset`、ProjectSettings |
-| 打包版里按档位压画质（SSGI 关、云/雾/反射/AO 降档、GPU 粒子丢弃） | Editor 里不改画质，看到的就是项目原配置 |
-| Editor 里退出 Play 时，把项目画质系统在 Play 中改动的渲染资产还原 | 不 submit 任何东西 |
+| 运行时给 Metal 补上 StructuredBuffer 兜底与 VG GPU 投影，修黑屏、闪物件与体积云闪烁 | 不修改 `urp_renderer.asset`、ProjectSettings 或美术资源 |
+| 通过局部锚点补丁兼容 macOS（Wwise SoundBank、BinCmd arm64、P4 CLI、Unity MCP） | 锚点冲突时直接跳过告警，绝不暴力覆盖他人代码 |
+| Play 结束时自动还原被项目画质系统误改的渲染资产 | 绝不在未确认时擅自提交用户 CL |
 
 ## 常见问题
 
-- **退出 Play 后 `urp_renderer.asset` 变成可写了？** 内容没变（`p4 diff` 为空），只是 Unity 去掉了只读位。
-  这是 Unity 自己的行为，下次 sync 会恢复。改动内容的写入已被 App 拦下（日志里会有
-  "Play 期间有 N 个渲染资产被项目画质系统改动，已还原"）。
-- **注入列表显示"有差异"**：App 升级了而工程里还是旧版，再点一次注入即可。状态每 9 秒自动比对，
-  也可以点右上角刷新。
-- **Unity 版本不一致**：先用 Hub 装工程要求的版本；App 会优先选择与工程一致的那一个。
-
-## 已验证过的路径（v2.3.0）
-
-在一台机器上完整走过：删掉 App 配置 → revert 注入 CL → `p4 clean` 整个 `client/unity`
-（Assets / Packages / ProjectSettings / UserPackages，工程文件保持 P4 默认只读）→ App 自动识别配置 →
-自动建 CL 并注入 → Unity 打开、编译 0 错误、进 Play 90 秒、Metal 丢 draw 0 次、正常退出、
-渲染资产与 depot 一致。
+- **退出 Play 后 `urp_renderer.asset` 变成可写？** 内容无变化（`p4 diff` 为空），仅是 Unity 去掉了只读位；实际内容改写已被运行时保护拦下。
+- **「Mac 适配」提示有待处理条目**：App 升级更新了模板/补丁规则或工程刚同步过 depot 新代码，切到 `Mac 适配（⌘5）` 点一次右上角按钮即可。
+- **导表提示缺少 macOS `BinCmd`**：先在 **Mac 适配** 中确保 `BinTools 导表工具` 补丁已打上，并确认本机已安装 `.NET 8+ SDK`，导表工具会自动触发本地编译。

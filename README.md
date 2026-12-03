@@ -1,157 +1,131 @@
 # XYY_Mac_Helper
 
-macOS 上的 Unity Editor 稳定性工具集：**Metal 渲染适配（运行时）**、**卡死监控 Watchdog**、**进程终止与诊断**。
+macOS（Apple Silicon / Metal）上的《逍遥游》Unity 全流程原生工作台：集成了 **Metal / 跨平台 6 模块工程适配**、**卡死监控 Watchdog**、**灵枢原生导表与 BinTools 监听**、**原生提交工具**、**TAPD 看板与置顶浮窗**、**CrossOver 协同工具**。
 
-面向 EcoEngine URP / TCRender 项目在 Mac 上常见的：Play 卡死、Scene 窗口黑屏/无贴图、GPU 压力过高等问题。
-
-**当前版本**: v2.8.0 · 同事上手看 [ONBOARDING.md](ONBOARDING.md) · [Releases](https://github.com/RyanJC0416/MacGPUSafeGuardOnUnity/releases) · 详细变更见 [CHANGELOG.md](CHANGELOG.md)
+**当前版本**: v2.14.1 · 同事上手看 [ONBOARDING.md](ONBOARDING.md) · [Releases](https://github.com/RyanJC0416/XYY_Mac_Helper/releases) · 详细变更见 [CHANGELOG.md](CHANGELOG.md)
 
 ---
 
-## 核心功能
+## 工作台功能一览（统一 Apple macOS HIG 导航）
 
-### 1. XYY_Mac_Helper.app（图形界面）
+采用单一两栏 `NavigationSplitView` 工作台（支持 `⌘1`–`⌘5` 与 `⌘,` 快捷键切换）及独立置顶透明 **TAPD 浮窗**：
 
-- **Watchdog**：监控 Unity 心跳，超时自动快照并终止 Editor
-- **Kill Tools**：手动终止 Editor / Hub，可选保存诊断快照
-- **Settings → P4 / Templates**：三条独立 Apply 通道，一键写入 Unity 工程并 `p4 edit/add`
-- **Check for Updates**：从 GitHub Releases 自动更新（App 须放在 `/Applications/`）
+### 1. 总览与守护（`⌘1`）
 
-### 2. Mac Render Adapt（运行时渲染适配，唯一注入通道）
+- **卡死监控（Watchdog v5）**：监控 Unity 主线程心跳（默认 12s / 编译期 45s / 防误杀采样与 90s 硬上限），超时自动抓取堆栈与 `Editor.log` 快照并安全终止 Editor，避免整机被 Metal GPU 拖死。
+- **进程管理**：实时监控 Editor / Hub / 导入 Worker 进程，支持带异步诊断快照的安全结束。
+- **协同服务中枢**：一键启停 `BinTools 自动服务`、CrossOver `QA 御令台` / `PSP 打版本`，直达 **Mac 适配** 与 **TAPD 看板/浮窗**。
 
-通过 Settings **Apply Mac GPU Safe Guard** 注入：
+### 2. 导表工具（`⌘2`）
 
-| 文件 | 作用 |
-|------|------|
-| `MacGPUSafeGuard.cs` | 入口：画质封顶、Metal buffer 兜底、VG 修复注入、帧率/VSync、自适应（单次降档） |
-| `MacGPUConfig.cs` | 配置：Mac 画质档位上限 + 修复开关（不再是 feature 黑名单） |
-| `MacMetalBufferGuard.cs` | Metal 丢 draw 根因修复：只在引擎没绑时挂零填充兜底，绝不覆盖真 buffer |
-| `MacQualityProfile.cs` | 画质走项目 `IGraphicQualitySetting.ApplyQualityLevel`，按档降参不关 feature |
-| `MacVgGpuVpFixFeature.cs` | 项目启用 VG 时注入：Game 相机用 GPU 投影重裁，修转镜头闪物件 |
+- **纯标准库零公式导表引擎（`Resources/exporter/xyy_exporter.py`）**：直接读取 `original_excel/` 大表并导出零公式小表（自动全工作簿重算 `sharedStrings`、`@`/`t="str"` 兼容与 `.bytes` 生成），同时将大/小表自动 `p4 edit` / `p4 add` 进目标 CL（绝不将 `data.bytes` 混入 CL）。
+- **BinTools 常驻监听**：监视 `excel` / `rule` / `BinToolsConfig`，改动 1 秒后自动增量生成 `data.bytes`；若工作区尚无 macOS 原生 `BinCmd`，支持自动调用本机 `dotnet build`（`osx-arm64`）构建。
+- **CLI 与 MCP 接入**：配套 `~/.local/bin/xyy-export` CLI 与 `mcp_server.py`（供 Antigravity / AI Agent 调取导表与 CL 校验）。
 
-> 不再修改 `SetURPSettings.cs`；URP 切换维持项目 depot 原版。
+### 3. 提交工具（`⌘3`）
 
-### 3. Unity Freeze Watchdog（卡死监控）
+- **原生 Perforce 工作台（`Resources/submit/xyy_submit.py`）**：运行时自动从当前 Perforce 工作区动态加载环境预设与 CheckServer 规则，不硬编码任何密钥或环境地址。
+- **完整提交链路**：Pending CL 管理、CheckServer 预检规则匹配与 Jenkins 控制台日志追踪、一致性守卫与 Shelve 备份（`SubmitConsistencySnapshot`）、**对比入库（Reconcile）**（POSIX 路径与 `.bytes` 防误选过滤）及预设同步更新（Sync）。
+- **关联 TAPD**：CL 描述编辑器内置 **`关联 TAPD`** 弹出选择器，一键插入 `[STORY/BUG id] 标题 entry_type:... entry_id:...` 至描述首行。
 
-- **心跳**：Unity 内 `MacGPUSafeGuard.cs` 写 `~/Library/Application Support/MacGPUSafeGuard/heartbeat`
-- **检测**：`unity_freeze_watchdog.sh` 默认 12 秒无心跳则快照并 kill
-- **快照**：进程栈、Editor.log、MacGPUSafeGuard 相关日志摘要
+### 4. TAPD 看板与置顶浮窗（`⌘4`）
 
-### 4. Manual Kill（手动终止）
+- **OAuth 2.0 PKCE + TAPD MCP 客户端（`Sources/TapdClient.swift`）**：浏览器一键授权登录（`127.0.0.1` 回环回调，自动刷新 Token），同步本人负责的 Story / Task / Bug，支持逾期/今日/本周紧迫度分层展示。
+- **高频提效**：一键 **开始 / 完成** 改状态、**一键复制 P4 关联文本**、标题直跳网页详情；支持工作台双列自适应看板与独立可调透明度的置顶 **「TAPD 浮窗」**。
 
-- `kill-unity.sh`：终止 Editor / Hub，异步快照（约 0.4s）或 `--no-snapshot` 极速模式（约 0.38s）
+### 5. Mac 适配（`⌘5`）
+
+按 **6 大模块**分组托管工程跨平台兼容，主操作按钮置顶，支持关键词搜索、待处理筛选与模块智能折叠（有差异/未进 CL/冲突自动展开，全部就绪自动收起）；所有文件只 `checkout` 进指定 CL，**绝不执行 `p4 submit`**：
+
+| 模块 | 内容与作用 |
+|---|---|
+| **Metal 运行时脚本** | 5 个 C# 脚本（`MacGPUSafeGuard.cs`、`MacGPUConfig.cs`、`MacMetalBufferGuard.cs`、`MacQualityProfile.cs`、`MacVgGpuVpFixFeature.cs`）：StructuredBuffer 兜底、VG 投影修复、画质档位封顶与帧率/VSync 控制 |
+| **体积云 Metal 着色器** | 7 个 `.hlsl` / `.compute`（9 处规则）：WorldVDB/DensityPreMask 越界保护、ObjectVDB 无锁写入、光线步进循环守卫与重投影 NaN 清洗 |
+| **BinTools 导表工具** | 5 个文件（7 处规则）：`osx-arm64` 原生编译、屏蔽 `.bat`、Watch 模式全量复检防幽灵报错 |
+| **编辑器与 P4 工具链** | 4 个文件（9 处规则）：`CmdUtils` / `PerforceUtils` macOS 适配、`data_union` 与 Cutscene 视频跨平台兼容 |
+| **Wwise 音频系统** | 3 个文件（4 处规则）：Mac SoundBank 路径回退至 `Windows` 资源目录与平台分支兼容 |
+| **Unity MCP 集成** | 2 个文件（9 处规则）：原生拉起 `McpServer.dll`（含 `DOTNET_ROLL_FORWARD=Major`）与 Antigravity 一键部署 |
+
+### 6. 设置与自动更新（`⌘,`）
+
+- Unity 工程与 Editor 路径配置、Perforce 连接与注入 CL 选择、监控快照与 Unity 临时文件一键清理、GitHub Releases 一键应用内自动更新（App 须放在 `/Applications/`）。
 
 ---
 
 ## 快速开始
 
-### 安装 App
+### 方式一：下载安装包（推荐）
+
+从 [Releases](https://github.com/RyanJC0416/XYY_Mac_Helper/releases/latest) 下载 `XYY_Mac_Helper.app.zip`，解压后将 `XYY_Mac_Helper.app` **拖入 `/Applications/`**（不在此目录会触发 macOS App Translocation，导致无法应用内自动更新）。首次打开如遇提示，可右键 → 打开。
+
+### 方式二：从源码编译
 
 ```bash
-git clone https://github.com/RyanJC0416/MacGPUSafeGuardOnUnity.git
-cd MacGPUSafeGuardOnUnity
+git clone https://github.com/RyanJC0416/XYY_Mac_Helper.git
+cd XYY_Mac_Helper
 bash build.sh
 cp -R XYY_Mac_Helper.app /Applications/
 ```
 
-或从 [Releases](https://github.com/RyanJC0416/MacGPUSafeGuardOnUnity/releases) 下载 `XYY_Mac_Helper.app.zip` 解压到 `/Applications/`。
-
-> macOS App Translocation：未放入 `/Applications/` 时无法使用应用内自动更新。
-
-### 配置 Settings
-
-1. 打开 **XYY_Mac_Helper → Settings**
-2. 填写 **Unity project path**（`client/unity` 根目录）
-3. 配置 **P4**（binary / port / client / user），点 **Refresh**
-4. **Default CL**：从列表选择，或点 **New CL…** 创建（默认描述 `[Mac 适配] XYY_Mac_Helper`）
-5. 点 **Apply Mac Render Adapt** 注入运行时适配脚本（唯一注入通道）
-
-### 启动 Watchdog（主界面）
-
-1. 填写 Unity 工程路径与 Unity Editor 可执行文件路径
-2. 打开 **Watchdog** 开关
-
 ---
 
-## 目录与数据路径
+## 目录与内置资源
+
+用户运行时配置、缓存与备份全部保存在工作区外，绝不污染 Perforce：
 
 ```
-~/Library/Application Support/MacGPUSafeGuard/
-├── heartbeat              # Unity 心跳时间戳
-├── compiling              # 编译中标记
-├── in_playmode            # PlayMode 标记
-├── snapshots/             # kill / watchdog 诊断快照
-├── watchdog/watchdog.log
-└── updates/               # 应用内更新下载缓存
+~/Library/Application Support/XYY_Mac_Helper/
+├── tapd/                    # TAPD OAuth Token (0600) 与缓存
+├── submit_backups/          # 回退/一致性守卫自动备份
+├── snapshots/               # 卡死监控与手动 kill 诊断快照
+├── watchdog/watchdog.log    # Watchdog 日志
+└── updates/                 # 自动更新下载与安装缓存
 ```
 
-App 内置资源：
+App 包内置资源：
 
 ```
 XYY_Mac_Helper.app/Contents/Resources/
-├── templates/             # Mac Render Adapt（5 个 .cs）
-└── watchdog.sh.tmpl       # 卡死监控脚本模板
+├── templates/               # Metal 运行时适配脚本真源
+├── patches/                 # 5 组工程局部补丁定义 (.json)
+├── exporter/                # 原生导表核心与 MCP 服务
+├── submit/                  # 原生提交核心引擎
+└── watchdog.sh.tmpl         # 卡死监控脚本模板
 ```
 
 ---
 
-## 命令行（可选）
+## 命令行脚本（可选）
 
-与 App 内置脚本相同，仓库根目录也可直接运行：
+仓库根目录另提供独立命令行工具，详见 [USAGE.md](USAGE.md)：
 
 ```bash
-# Watchdog
-bash unity_freeze_watchdog.sh --start 12
-bash unity_freeze_watchdog.sh --status
-bash unity_freeze_watchdog.sh --stop
-
-# Kill
-bash kill-unity.sh              # Editor + 异步快照
-bash kill-unity.sh --all        # Editor + Hub
+bash kill-unity.sh              # 结束 Unity Editor + 异步保存诊断快照
+bash kill-unity.sh --all        # 同时结束 Unity Hub
 bash kill-unity.sh --no-snapshot
 ```
-
-详见 [USAGE.md](USAGE.md)。
-
----
-
-## 典型场景
-
-| 场景 | 做法 |
-|------|------|
-| PlayMode 卡死 | Apply Mac GPU Safe Guard + 开 Watchdog |
-| Play 角色没打光 / 半透特效发白 | Apply Mac GPU Safe Guard（v1.8.9+，Game 相机开 HDR） |
-| URP 更新后 Play 下 Game 窗口转镜头闪物件 | Apply Mac GPU Safe Guard（v1.8.5+） |
-
-| 补丁写入 P4 | Settings 选 CL → Apply 对应通道 |
-| Hub 显示已打开但无 Editor | `kill-unity.sh --all` |
 
 ---
 
 ## 版本历史（摘要）
 
 | 版本 | 要点 |
-|------|------|
-| **v1.8.9** | Play：Game 相机开 HDR，恢复角色打光和半透特效 tonemap |
-| **v1.8.7** | 主窗口 Settings 去焦点圈，拉高窗口不再被标题栏裁掉 |
-| **v1.8.6** | 自动更新：下载失败重试，不再误报 Unzip failed |
-| **v1.8.5** | 修复 URP 更新后 Play 下 Game 窗口转镜头闪物件（VG GPU 投影） |
-| **v1.8.4** | 移除全部 Performance 菜单 |
-| **v1.8.2** | Settings 内 **New CL…** 创建 P4 changelist |
-| **v1.8.1** | Mac GPU Safe Guard 不再包含 SetURPSettings |
+|---|---|
+| **v2.14.1** | 「Mac 适配」重构为 6 模块分组可搜索面板；公开仓库脱敏（移除所有硬编码路径/密钥/内网地址） |
+| **v2.14.0** | Apple macOS HIG 单窗 `NavigationSplitView` 工作台与统一设计组件库 |
+| **v2.13.0** | 原生 TAPD 看板（OAuth 2.0 PKCE + MCP）、置顶透明浮窗与提交工具「关联 TAPD」联动 |
+| **v2.12.0** | 灵枢 · 原生提交工具（CheckServer 预检、一致性守卫、Shelve、Reconcile、Sync） |
+| **v2.10.0–v2.11.7** | 灵枢 · 原生导表工具（零公式小表 + `BinCmd` 常驻增量监听 + `xyy-export` MCP + 全量复检修复） |
+| **v2.9.4–v2.9.6** | Unity MCP macOS 原生启动与 Antigravity 部署；消灭主窗口空转与高频子进程，常驻 CPU 降至 `<1%` |
+| **v2.9.1–v2.9.3** | 体积云 Metal 闪烁/死循环修复、Wwise 音频加载修复与 Watchdog v5 防误杀 |
 
-
-更早版本与细节 → [CHANGELOG.md](CHANGELOG.md)
-
----
-
-## 相关文档
-
+完整历史与排障文档：
 - [CHANGELOG.md](CHANGELOG.md) — 完整变更记录
-- [USAGE.md](USAGE.md) — kill-unity.sh 说明
-- [UPDATE_TROUBLESHOOTING.md](UPDATE_TROUBLESHOOTING.md) — 应用内更新问题
+- [ONBOARDING.md](ONBOARDING.md) — 同事 5 分钟上手指南
+- [USAGE.md](USAGE.md) — `kill-unity.sh` 说明
+- [UPDATE_TROUBLESHOOTING.md](UPDATE_TROUBLESHOOTING.md) — 应用内更新排障
 
 ---
 
-**测试环境**: macOS 15+ · Unity 2022.3+ · Apple Silicon  
-**维护**: [RyanJC0416/MacGPUSafeGuardOnUnity](https://github.com/RyanJC0416/MacGPUSafeGuardOnUnity)
+**运行环境**: macOS 15+ · Apple Silicon · Unity 2022.3+  
+**仓库地址**: [RyanJC0416/XYY_Mac_Helper](https://github.com/RyanJC0416/XYY_Mac_Helper)
