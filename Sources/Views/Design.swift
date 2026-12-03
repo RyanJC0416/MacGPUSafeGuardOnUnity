@@ -9,12 +9,31 @@ import AppKit
 
 enum Theme {
     enum Metric {
-        static let windowPad: CGFloat = 16
+        static let windowPad: CGFloat = 18
         static let cardPad: CGFloat = 14
         static let cardRadius: CGFloat = 10
-        static let innerRadius: CGFloat = 8
+        static let innerRadius: CGFloat = 7
+        static let controlRadius: CGFloat = 6
         static let gap: CGFloat = 12
         static let rowGap: CGFloat = 8
+        static let sectionGap: CGFloat = 16
+    }
+
+    enum TypeStyle {
+        static let pageTitle = Font.system(size: 17, weight: .semibold)
+        static let sectionTitle = Font.system(size: 12.5, weight: .semibold)
+        static let cardTitle = Font.system(size: 12.5, weight: .semibold)
+        static let body = Font.system(size: 12)
+        static let caption = Font.system(size: 11)
+        static let micro = Font.system(size: 10, weight: .medium)
+    }
+
+    static var canvasBackground: Color {
+        Color(nsColor: .windowBackgroundColor)
+    }
+
+    static var headerBackground: Color {
+        Color(nsColor: .controlBackgroundColor).opacity(0.65)
     }
 
     /// 卡片底：比窗口底色略亮一档
@@ -99,17 +118,12 @@ struct StatusDot: View {
     var size: CGFloat = 9
     var pulsing: Bool = false
 
-    @State private var phase = false
-
     var body: some View {
         ZStack {
             if on && pulsing {
                 Circle()
-                    .fill(Theme.statusColor(on).opacity(phase ? 0.0 : 0.35))
-                    .frame(width: size * 2.2, height: size * 2.2)
-                    .scaleEffect(phase ? 1.6 : 1.0)
-                    .animation(.easeOut(duration: 1.4).repeatForever(autoreverses: false), value: phase)
-                    .onAppear { phase = true }
+                    .fill(Theme.statusColor(on).opacity(0.22))
+                    .frame(width: size * 1.9, height: size * 1.9)
             }
             Circle()
                 .fill(Theme.statusColor(on))
@@ -285,5 +299,230 @@ struct InjectStatusPills: View {
             Pill(text: cl == "depot" ? "已在 depot" : (cl == "default" ? "在 default CL" : "CL \(cl) ✓"),
                  color: cl == "default" ? .orange : .green)
         }
+    }
+}
+
+// MARK: - Unified Apple macOS HIG Primitives
+
+struct HIGPageHeader<Trailing: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    var icon: String? = nil
+    var iconColor: Color = .accentColor
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(iconColor)
+                        .frame(width: 22, height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: Theme.Metric.controlRadius, style: .continuous)
+                                .fill(iconColor.opacity(0.12))
+                        )
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(Theme.TypeStyle.pageTitle)
+                        .fixedSize()
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(Theme.TypeStyle.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                Spacer(minLength: 10)
+                trailing()
+            }
+            .padding(.horizontal, Theme.Metric.windowPad)
+            .padding(.vertical, 11)
+            .background(Theme.headerBackground)
+
+            Divider()
+        }
+    }
+}
+
+extension HIGPageHeader where Trailing == EmptyView {
+    init(title: String, subtitle: String? = nil, icon: String? = nil, iconColor: Color = .accentColor) {
+        self.init(title: title, subtitle: subtitle, icon: icon, iconColor: iconColor) { EmptyView() }
+    }
+}
+
+struct HIGSegmentBar<Item: Identifiable & Hashable>: View {
+    let items: [Item]
+    @Binding var selection: Item
+    let title: (Item) -> String
+    var badge: ((Item) -> Int?)? = nil
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(items) { item in
+                let active = selection == item
+                let count = badge?(item)
+                Button {
+                    selection = item
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(title(item))
+                            .font(.system(size: 11, weight: active ? .semibold : .regular))
+                        if let count, count > 0 {
+                            Text("\(count)")
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(
+                                    Capsule().fill(active ? Color.white.opacity(0.24) : Color.primary.opacity(0.08))
+                                )
+                        }
+                    }
+                    .foregroundStyle(active ? Color.white : Color.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: Theme.Metric.controlRadius, style: .continuous)
+                            .fill(active ? Color.accentColor : Color.clear)
+                    )
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Theme.wellBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Theme.border, lineWidth: 1)
+        )
+        .fixedSize()
+    }
+}
+
+struct HIGSearchField: View {
+    let prompt: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            TextField(prompt, text: $text)
+                .textFieldStyle(.plain)
+                .font(Theme.TypeStyle.body)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.Metric.innerRadius, style: .continuous)
+                .fill(Theme.wellBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Metric.innerRadius, style: .continuous)
+                .strokeBorder(Theme.borderStrong, lineWidth: 1)
+        )
+    }
+}
+
+struct HIGEmptyState<ActionContent: View>: View {
+    let icon: String
+    var iconColor: Color = .secondary
+    let title: String
+    var caption: String? = nil
+    @ViewBuilder var action: () -> ActionContent
+
+    var body: some View {
+        VStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 28))
+                .foregroundStyle(iconColor)
+            Text(title)
+                .font(.system(size: 13.5, weight: .semibold))
+            if let caption, !caption.isEmpty {
+                Text(caption)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+            }
+            action()
+                .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+    }
+}
+
+extension HIGEmptyState where ActionContent == EmptyView {
+    init(icon: String, iconColor: Color = .secondary, title: String, caption: String? = nil) {
+        self.init(icon: icon, iconColor: iconColor, title: title, caption: caption) { EmptyView() }
+    }
+}
+
+struct HIGActionFooter<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 10) {
+                content()
+            }
+            .padding(.horizontal, Theme.Metric.windowPad)
+            .padding(.vertical, 10)
+            .background(Theme.headerBackground)
+        }
+    }
+}
+
+struct HIGSettingRow<Accessory: View>: View {
+    let icon: String
+    var iconColor: Color = .secondary
+    let title: String
+    var subtitle: String? = nil
+    @ViewBuilder var accessory: () -> Accessory
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(iconColor)
+                .frame(width: 24, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Metric.controlRadius, style: .continuous)
+                        .fill(iconColor.opacity(0.11))
+                )
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .medium))
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(Theme.TypeStyle.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            Spacer(minLength: 10)
+            accessory()
+        }
+        .padding(.vertical, 4)
     }
 }

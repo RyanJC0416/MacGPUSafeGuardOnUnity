@@ -1,5 +1,61 @@
 # XYY_Mac_Helper Changelog
 
+## v2.14.1 - 2026-12-03 - Mac 适配 6 模块分组管理与公开仓库发布脱敏
+
+- **「Mac 适配」分页重构（`Sources/FilePatcher.swift` / `Sources/Views/SettingsWindow.swift`）**：
+  - 将 5 个 Metal 运行时脚本与 5 个补丁包（21 个文件 / 38 处规则）按真实模块归类展示：Metal 运行时脚本、体积云 Metal 着色器、BinTools 导表工具、编辑器与 P4 工具链、Wwise 音频系统、Unity MCP 集成。
+  - 主操作按钮置顶至页面顶栏，新增搜索框、状态分段筛选（`全部` / `待处理` / `运行时脚本` / `工程补丁`）与模块智能默认折叠（异常自动展开、全部就绪自动收起）。
+- **公开仓库脱敏**：`xyy_submit.py` 与 `xyy_exporter.py` 移除个人工作区路径、CheckServer API Key 与内网地址硬编码，改为运行时从本地工作区动态解析；`.gitignore` 排除 `Resources/bincmd/`，缺省时支持自动调用本地 `dotnet build`。
+
+## v2.14.0 - 2026-12-03 - Apple macOS HIG 单窗工作台重构
+
+- **统一 `NavigationSplitView` 工作台（`Sources/App.swift` / `Sources/Views/MainWindow.swift`）**：将原有 5 个分散窗口收敛为「总览 / 导表工具 / 提交工具 / TAPD 看板 / Mac 适配 / 设置」两栏工作台与独立置顶「TAPD 浮窗」，支持 `⌘1`–`⌘5` 与 `⌘,` 快捷键并在切换栏目时保持 CL 草稿与搜索状态。
+- **统一 HIG 原子组件（`Sources/Views/Design.swift`）**：新增 `HIGPageHeader`、`HIGSegmentBar`、`HIGSearchField`、`HIGEmptyState`、`HIGActionFooter` 与 `HIGSettingRow`，收敛总览 `ServicesCard`、可折叠 `LogCard`、`ExporterView` / `SubmitView` 下拉菜单与日志抽屉。
+
+## v2.13.0 - 2026-12-03 - 原生 Mac 版 TAPD 看板与 P4 提交关联
+
+- **TAPD OAuth 2.0 PKCE + MCP 客户端（`Sources/TapdClient.swift` / `Sources/Views/TapdWidgetView.swift`）**：移植并增强原生桌面看板，支持浏览器一键授权、拉取本人 Story / Task / Bug、一键开始/完成改状态、一键复制 `[STORY/BUG id] 标题 entry_type:... entry_id:...`、置顶透明浮窗与提交工具内联「关联 TAPD」选择弹窗。
+
+## v2.12.0 - 2026-12-03 - 灵枢 · 原生提交工具（SubmitTool）
+
+- 新增零依赖原生提交引擎（`Resources/submit/xyy_submit.py`）与界面（`Sources/SubmitTool.swift` / `Sources/Views/SubmitView.swift`）：对接 CheckServer 预检规则与 Jenkins 日志链接、执行一致性守卫与 Shelve 备份、支持对比入库（Reconcile）与预设同步更新。
+
+## v2.10.0 – v2.11.7 - 2026-12-03 - 灵枢 · 原生 Mac 导表工具与 BinTools 常驻监听
+
+- 新增原生导表引擎（`Resources/exporter/xyy_exporter.py`）、`xyy-export` CLI、`xyy-export-mcp` MCP 服务（`Resources/exporter/mcp_server.py`）与图形界面（`Sources/Exporter.swift` / `Sources/Views/ExporterView.swift`），含大表导出零公式小表、P4 checkout、实时防抖 BinTools Watch 与全量复检修复（`Resources/patches/bintools_macos.json`）。
+
+## v2.9.6 - 2026-12-03 - 零功能阉割性能优化：日志/配置 mtime 缓存与菜单栏实时保鲜
+
+- **零功能退化保证**：恢复窗口收起后对 `refreshProcessList()` 的后台同步（~9s），并实现 `NSMenuDelegate.menuWillOpen` 与 `showWindow` / `reopen` 时的 `refreshOnReveal()`，保证菜单栏「结束 Unity Editor / Hub」按钮及主窗口状态随时最新、零滞后。
+- **消灭高频外部子进程与正则开销（`Sources/Watchdog.swift`）**：`tailLog` 改为基于 `(modificationDate, size)` 缓存的纯 Swift `FileHandle` 尾部读取（不再每 3 秒 fork `/usr/bin/tail`）；`currentRunningConfig` 增加 `(mtime, size)` 缓存，仅在脚本变更时重新正则解析。
+
+## v2.9.5 - 2026-12-03 - 消除主窗口 SwiftUI 空转与后台轮询高 CPU（18% → <1%）
+
+### 根因定位
+
+- **主窗口脉冲动画持续触发 SwiftUI 布局重算**：`StatusDot` 在 `MainWindow` 使用 `.animation(.easeOut(duration: 1.4).repeatForever(autoreverses: false), value: phase)` 搭配 `scaleEffect`，主窗口停留桌面期间每帧触发 `NSHostingView.layout()` / `AttributeGraph` 更新并推高 `WindowServer`，导致 App 常驻占用 `15.6~18.5% CPU`。
+- **后台轮询无差异判重**：`refreshWatchdog()` / `refreshInjector()` 每 3 秒无条件写回 `@Published` 属性与 `busy` 集合，带动整棵 SwiftUI 视图树和 `AppDelegate.updateMenu()` 重复重绘菜单栏图标；关闭主窗口到菜单栏后仍在每 3 秒执行 `pgrep` 扫描。
+
+### 修复
+
+- **`Sources/Views/Design.swift`**：移除 `StatusDot` 的 `repeatForever` 动画，改为静态半透明光晕，消除每帧 SwiftUI 布局与层合成重排。
+- **`Sources/AppState.swift`**：为 `refreshWatchdog`、`refreshInjector` 增加 `silent` 后台模式与字段级 `!=` 判重，无变化时不触发 `@Published` 通知；关闭主窗口到菜单栏后自动暂停 `refreshProcessList` 与 `refreshInjector`，仅每 ~15 秒静默核一次 Watchdog 状态。
+- **`Sources/App.swift`**：`AppDelegate.updateMenu()` 缓存 `lastIconState` 与菜单项标题，仅在状态实际变化时重绘菜单栏图标与标题。
+
+## v2.9.4 - 2026-12-03 - 修复 macOS Unity MCP 无法启动并新增 Antigravity 一键部署
+
+### 根因定位
+
+- **默认启动方式限 Windows**：`McpIntegrationWindow` 默认选中 `EXE（win-x64 自包含）`（`McpServer.exe`），在 macOS 上点击「启动」会直接被 `TryResolveServerExecutable` 拦截，错误仅写入「高级 > 日志」，概览页看似无响应。
+- **GUI Unity 找不到 `dotnet`**：即使切回 DLL 模式，macOS GUI App 继承的 `PATH` 不包含 `/Users/<user>/.local/bin`、`~/.dotnet` 等常见安装路径，导致无法执行 `dotnet`。
+- **`.NET 8` 严格版本校验**：`HasNet8Runtime()` 硬性要求 `Microsoft.NETCore.App 8.x`，本机仅安装 `.NET 10.0.5` 时直接拒绝启动；且拉起 `net8` 版 `McpServer.dll` 时未传 `DOTNET_ROLL_FORWARD=Major`。
+
+### 修复
+
+- **Unity MCP macOS 适配补丁（`Resources/patches/unity_mcp_macos.json`）**：
+  - `McpIntegrationWindow.cs`：macOS 下默认且强制使用 DLL 模式；新增 `ResolveDotnetExecutable()` 按 `~/.local/bin/dotnet`、`/usr/local/share/dotnet/dotnet`、`/opt/homebrew/bin/dotnet`、`/usr/local/bin/dotnet`、`~/.dotnet/dotnet` 与 `PATH` 顺序探查；`HasNet8Runtime` 放宽为 `version.Major >= 8`；启动 `McpServer.dll` 时自动注入 `DOTNET_ROLL_FORWARD=Major`；新增 `Antigravity` 部署目标。
+  - `McpCodeBuddyDeployment.cs`：新增 `AntigravityConfigPath`（`~/.gemini/config/mcp_config.json`）、`DeployToAntigravity()` 与 `BuildAntigravityMcpJson()`，支持在 `Window/UnityMCP/集成窗口` 一键部署 `tz-unity` 到 Antigravity。
+
 ## v2.9.3 - 2026-12-02 - 修复 macOS/Metal 体积云静止与转视角闪烁
 
 ### 根因定位

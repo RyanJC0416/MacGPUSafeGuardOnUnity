@@ -40,16 +40,205 @@ struct PathRow: View {
     }
 }
 
-// MARK: - 主窗口
+// MARK: - 统一工作台外壳（NavigationSplitView）
 
-struct MainWindow: View {
+struct WorkbenchWindow: View {
     @EnvironmentObject var state: AppState
     @Environment(\.openWindow) private var openWindow
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+
+    var body: some View {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            sidebar
+                .navigationSplitViewColumnWidth(min: 192, ideal: 208, max: 232)
+        } detail: {
+            detailContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.canvasBackground)
+        }
+        .navigationSplitViewStyle(.balanced)
+        .onAppear {
+            state.openTapdFloatHandler = { openWindow(id: "tapd-float") }
+            if state.pendingOpenTapdFloat {
+                state.pendingOpenTapdFloat = false
+                openWindow(id: "tapd-float")
+            }
+            state.refreshWatchdog()
+            state.refreshProcessList()
+            state.refreshInjector()
+        }
+    }
+
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            // 品牌区
+            HStack(spacing: 9) {
+                AppMark()
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("XYY_Mac_Helper")
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    Text("v\(Updater.currentVersion())")
+                        .font(Theme.monoSmall)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+
+            List(selection: $state.activeSection) {
+                Section("工作台") {
+                    ForEach(HelperNavSection.workspaceItems) { sec in
+                        sidebarRow(sec)
+                            .tag(sec)
+                    }
+                }
+                Section("系统") {
+                    ForEach(HelperNavSection.systemItems) { sec in
+                        sidebarRow(sec)
+                            .tag(sec)
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+
+            Divider()
+
+            // 侧栏底部常驻状态 + 快捷打开浮窗
+            HStack(spacing: 7) {
+                StatusDot(on: state.watchdogStatus.running, size: 7)
+                Text(state.watchdogStatus.running ? "卡死监控守护中" : "监控未开启")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    openWindow(id: "tapd-float")
+                } label: {
+                    Image(systemName: "macwindow.on.rectangle")
+                        .font(.system(size: 11.5))
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("打开置顶 TAPD 浮窗")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+        }
+    }
+
+    @ViewBuilder
+    private func sidebarRow(_ sec: HelperNavSection) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: sec.icon)
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 18)
+            Text(sec.title)
+                .font(.system(size: 12.5))
+            Spacer(minLength: 4)
+            sidebarBadge(for: sec)
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func sidebarBadge(for sec: HelperNavSection) -> some View {
+        switch sec {
+        case .exporter:
+            if state.binToolsServiceState.isActive {
+                Circle().fill(Color.green).frame(width: 6, height: 6)
+            }
+        case .tapd:
+            if state.tapdStore.activeCount > 0 {
+                Text("\(state.tapdStore.activeCount)")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+            }
+        case .renderAdapt:
+            if !state.injectSummary.allOK {
+                Circle()
+                    .fill(!state.injectSummary.notInP4.isEmpty || !state.injectSummary.patchProblems.isEmpty ? Color.red : Color.orange)
+                    .frame(width: 6, height: 6)
+            }
+        case .settings:
+            if state.unityProjectPath.isEmpty || state.unityEditorBinary.isEmpty || state.p4Error != nil {
+                Circle().fill(Color.orange).frame(width: 6, height: 6)
+            }
+        case .overview, .submit:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var detailContent: some View {
+        switch state.activeSection {
+        case .overview:
+            OverviewView()
+        case .exporter:
+            ExporterView()
+        case .submit:
+            SubmitView()
+        case .tapd:
+            TapdWidgetView(isFloatingWindow: false)
+        case .renderAdapt:
+            RenderAdaptPageView()
+        case .settings:
+            SettingsPageView()
+        }
+    }
+}
+
+/// 左上角的小标志：圆角方块 + 盾牌
+struct AppMark: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(LinearGradient(colors: [Color(red: 0.20, green: 0.24, blue: 0.32),
+                                              Color(red: 0.10, green: 0.12, blue: 0.17)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+            Image(systemName: "shield.lefthalf.filled")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+        .frame(width: 26, height: 26)
+    }
+}
+
+// MARK: - 总览页
+
+struct OverviewView: View {
+    @EnvironmentObject var state: AppState
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
+            HIGPageHeader(
+                title: "总览",
+                subtitle: "工程 \(Theme.shortenPath(state.unityProjectPath, keep: 3))",
+                icon: "shield.lefthalf.filled",
+                iconColor: .blue
+            ) {
+                HStack(spacing: 8) {
+                    UpdateBadge()
+                    Button {
+                        state.refreshWatchdog()
+                        state.refreshProcessList()
+                        state.refreshInjector()
+                        state.refreshLingshuTools()
+                    } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                            .font(.system(size: 11))
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+            }
+
             ScrollView {
                 VStack(spacing: Theme.Metric.gap) {
                     HeroStatus()
@@ -58,70 +247,17 @@ struct MainWindow: View {
                         UnityProcessCard()
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    RenderAdaptCard(openSettings: { openWindow(id: "settings") })
+                    ServicesCard()
                     LogCard()
                 }
                 .padding(Theme.Metric.windowPad)
             }
         }
-        .frame(minWidth: 760, minHeight: 640)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .onAppear {
-            state.refreshWatchdog()
-            state.refreshProcessList()
-            state.refreshInjector()
-            DispatchQueue.main.async {
-                NSApp.keyWindow?.makeFirstResponder(nil)
-            }
-        }
-    }
-
-    // 顶栏：名字 + 版本 + 更新状态 + 设置
-    private var header: some View {
-        HStack(spacing: 10) {
-            AppMark()
-            VStack(alignment: .leading, spacing: 1) {
-                Text("XYY_Mac_Helper")
-                    .font(.system(size: 15, weight: .semibold))
-                Text("逍遥游 · Mac / Metal 编辑器助手")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            UpdateBadge()
-            Button {
-                openWindow(id: "settings")
-            } label: {
-                Label("设置", systemImage: "gearshape")
-                    .font(.system(size: 12))
-            }
-            .keyboardShortcut(",", modifiers: .command)
-            .focusEffectDisabled()
-        }
-        .padding(.horizontal, Theme.Metric.windowPad)
-        .padding(.vertical, 12)
     }
 }
 
-/// 左上角的小标志：圆角方块 + 盾牌
-struct AppMark: View {
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(LinearGradient(colors: [Color(red: 0.20, green: 0.24, blue: 0.32),
-                                              Color(red: 0.10, green: 0.12, blue: 0.17)],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-            Image(systemName: "shield.lefthalf.filled")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-        }
-        .frame(width: 32, height: 32)
-    }
-}
+// MARK: - 总览状态横幅（含行内快捷操作）
 
-// MARK: - 总览
-
-/// 一句话告诉你现在安不安全：Watchdog 是否在守、Unity 在不在跑、注入是否一致
 struct HeroStatus: View {
     @EnvironmentObject var state: AppState
 
@@ -140,13 +276,13 @@ struct HeroStatus: View {
             return ("bolt.trianglebadge.exclamationmark.fill", "刚刚拦下一次卡死，Editor 已被结束", .red, false)
         }
         if editorOn && !watchdogOn {
-            return ("exclamationmark.shield.fill", "Unity 在运行，但卡死监控没开", .orange, false)
+            return ("exclamationmark.shield.fill", "Unity 在运行，但卡死监控未开启", .orange, false)
         }
         if notInP4 {
-            return ("exclamationmark.triangle.fill", "渲染适配脚本没在 P4 的 CL 里，下次 sync 会被清掉", .red, false)
+            return ("exclamationmark.triangle.fill", "渲染适配脚本未纳入 P4 CL，下次 sync 会被清理", .red, false)
         }
         if !injectOK {
-            return ("arrow.triangle.2.circlepath", "工程里的渲染适配脚本与 App 不一致，需要重新注入", .orange, false)
+            return ("arrow.triangle.2.circlepath", "工程里的渲染适配脚本与 App 不一致，需要同步", .orange, false)
         }
         if watchdogOn {
             return ("checkmark.shield.fill", editorOn ? "受保护中 · Unity 正在运行" : "受保护中 · 等待 Unity 启动", .green, false)
@@ -158,22 +294,37 @@ struct HeroStatus: View {
         let l = level
         HStack(spacing: 12) {
             Image(systemName: l.icon)
-                .font(.system(size: 22, weight: .medium))
+                .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(l.color)
-                .frame(width: 30)
+                .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(l.text)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                 Text("工程 \(Theme.shortenPath(state.unityProjectPath, keep: 3))")
-                    .font(.system(size: 11))
+                    .font(Theme.TypeStyle.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            Spacer()
+            Spacer(minLength: 8)
+            if editorOn && !watchdogOn {
+                Button("开启监控") {
+                    state.activateWatchdog()
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                .fixedSize()
+            } else if notInP4 || !injectOK {
+                Button("前往处理") {
+                    state.activeSection = .renderAdapt
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                .fixedSize()
+            }
         }
         .padding(.horizontal, Theme.Metric.cardPad)
-        .padding(.vertical, 12)
+        .padding(.vertical, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: Theme.Metric.cardRadius, style: .continuous)
@@ -183,6 +334,142 @@ struct HeroStatus: View {
             RoundedRectangle(cornerRadius: Theme.Metric.cardRadius, style: .continuous)
                 .strokeBorder(l.neutral ? Theme.border : l.color.opacity(0.28), lineWidth: 1)
         )
+    }
+}
+
+// MARK: - 运行环境与协同服务（分组列表风格）
+
+struct ServicesCard: View {
+    @EnvironmentObject var state: AppState
+    @Environment(\.openWindow) private var openWindow
+
+    private var targets: [InjectorTarget] { state.injectorTargets.scriptsWithMetaMerged }
+    private var synced: Int { targets.filter { $0.status == .inSync }.count }
+
+    var body: some View {
+        Card(
+            title: "运行环境与协同服务",
+            icon: "square.stack.3d.up",
+            subtitle: CrossOverWine.available ? "CrossOver \(CrossOverWine.bottle) 就绪" : "未检测到 CrossOver"
+        ) {
+            HStack(spacing: 6) {
+                MiniButton(icon: "arrow.clockwise", help: "刷新服务状态") {
+                    state.refreshLingshuTools()
+                    state.refreshInjector()
+                }
+            }
+        } content: {
+            HIGSettingRow(
+                icon: "cpu",
+                iconColor: state.injectSummary.allOK ? .green : .orange,
+                title: "Mac 工程适配（\(targets.count) 脚本 · \(state.filePatchRows.count) 补丁）",
+                subtitle: "Metal 运行时脚本、体积云、BinTools、P4、Wwise 与 Unity MCP 跨平台适配"
+            ) {
+                HStack(spacing: 8) {
+                    InjectStatusPills(summary: state.injectSummary, syncedCount: synced, total: targets.count)
+                    Button(state.injectSummary.allOK ? "管理" : "处理") {
+                        state.activeSection = .renderAdapt
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+            }
+
+            Divider()
+
+            HIGSettingRow(
+                icon: "bolt.horizontal.circle",
+                iconColor: state.binToolsServiceState.isActive ? .green : .secondary,
+                title: "BinTools 自动服务（\(state.binToolsServiceState.label)）",
+                subtitle: "监听 excel / rule / BinToolsConfig，改表 1 秒后自动增量构建 data.bytes"
+            ) {
+                HStack(spacing: 8) {
+                    if state.binToolsServiceState.isActive {
+                        Button("增量构建") { state.triggerBinToolsServiceRun() }
+                            .controlSize(.small)
+                            .disabled(state.binToolsServiceState == .building)
+                            .fixedSize()
+                    }
+                    Toggle("", isOn: Binding(
+                        get: { state.binToolsServiceState.isActive },
+                        set: { $0 ? state.startBinToolsService() : state.stopBinToolsService() }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+                    .tint(.green)
+                }
+            }
+
+            Divider()
+
+            HIGSettingRow(
+                icon: "checklist",
+                iconColor: .blue,
+                title: "TAPD 看板与 P4 提交关联",
+                subtitle: state.tapdStore.isAuthorized
+                    ? "已授权 · \(state.tapdStore.activeCount) 个进行中单子"
+                    : "浏览器一键 MCP 授权，同步本人 Story / Task / Bug"
+            ) {
+                HStack(spacing: 6) {
+                    Button("看板") {
+                        state.activeSection = .tapd
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                    Button("浮窗") {
+                        openWindow(id: "tapd-float")
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+            }
+
+            if !state.lingshuTools.isEmpty {
+                Divider()
+                HStack(spacing: 10) {
+                    ForEach(state.lingshuTools) { row in
+                        HStack(spacing: 8) {
+                            Image(systemName: row.spec.symbol)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 5) {
+                                    Text(row.spec.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                    StatusDot(on: row.running, size: 6)
+                                }
+                                Text(row.spec.subtitle)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            if row.running {
+                                Button("关闭") { state.stopLingshuTool(row.spec) }
+                                    .controlSize(.small)
+                            } else {
+                                Button("启动") { state.launchLingshuTool(row.spec) }
+                                    .controlSize(.small)
+                                    .disabled(!row.exists || !CrossOverWine.available)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: Theme.Metric.innerRadius, style: .continuous).fill(Theme.wellBackground))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.Metric.innerRadius, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+                    }
+                }
+                .padding(.top, 2)
+            }
+
+            if !state.lingshuMessage.isEmpty {
+                Text(state.lingshuMessage)
+                    .font(Theme.TypeStyle.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
@@ -216,7 +503,7 @@ struct WatchdogCard: View {
             }
 
             Text("Unity 心跳超过 12 秒没更新时，自动抓快照并结束 Editor，避免整机被 GPU 拖死。")
-                .font(.system(size: 11))
+                .font(Theme.TypeStyle.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -279,13 +566,13 @@ struct UnityProcessCard: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                 Text(snap.workers.isEmpty ? "无导入进程" : "导入进程 \(snap.workers.count) 个")
-                    .font(.system(size: 11))
+                    .font(Theme.TypeStyle.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
             }
             .padding(.leading, 2)
             Text("结束前会先异步保存诊断快照。")
-                .font(.system(size: 11))
+                .font(Theme.TypeStyle.caption)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }
@@ -331,63 +618,11 @@ struct UnityProcessCard: View {
     }
 }
 
-// MARK: - 渲染适配摘要
-
-struct RenderAdaptCard: View {
-    @EnvironmentObject var state: AppState
-    var openSettings: () -> Void
-
-    private var targets: [InjectorTarget] { state.injectorTargets.scriptsWithMetaMerged }
-    private var synced: Int { targets.filter { $0.status == .inSync }.count }
-    private var allSynced: Bool { synced == targets.count && !targets.isEmpty }
-
-    var body: some View {
-        Card(title: "Mac 渲染适配", icon: "cpu", subtitle: "运行时注入 · \(targets.count) 个脚本") {
-            Button(state.injectSummary.allOK ? "管理…" : "去处理…", action: openSettings)
-                .controlSize(.small)
-        } content: {
-            HStack(spacing: 6) {
-                InjectStatusPills(summary: state.injectSummary, syncedCount: synced, total: targets.count)
-                Spacer()
-            }
-            FeatureGrid()
-        }
-    }
-}
-
-/// 这版适配实际做了什么——一眼看到"保了什么、丢了什么"
-struct FeatureGrid: View {
-    private let items: [(String, String, Color)] = [
-        ("checkmark.circle.fill", "Metal 丢 draw 兜底（体素探针 / 草 / VG）", .green),
-        ("checkmark.circle.fill", "云 / 雾 / 反射 / AO / TAA 按档降参保留", .green),
-        ("checkmark.circle.fill", "帧率与 VSync 控制，防 GPU 超时", .green),
-        ("minus.circle.fill", "SSGI 关闭；GPU 粒子 / 粒子云丢弃", .orange),
-        ("info.circle.fill", "Editor 内只做运行时修复，不改资产", .blue),
-    ]
-
-    var body: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading),
-                            GridItem(.flexible(), alignment: .leading)],
-                  alignment: .leading, spacing: 6) {
-            ForEach(items.indices, id: \.self) { i in
-                let it = items[i]
-                HStack(spacing: 6) {
-                    Image(systemName: it.0)
-                        .font(.system(size: 11))
-                        .foregroundStyle(it.2)
-                    Text(it.1)
-                        .font(.system(size: 11))
-                        .lineLimit(1)
-                }
-            }
-        }
-    }
-}
-
-// MARK: - 日志
+// MARK: - 监控日志（可折叠渐进披露）
 
 struct LogCard: View {
     @EnvironmentObject var state: AppState
+    @State private var expanded = false
 
     /// 合并续行：manual kill 会把多个 pid 打在后续行里（纯数字），并回上一条
     private var lines: [String] {
@@ -397,7 +632,7 @@ struct LogCard: View {
             if !l.hasPrefix("["), !out.isEmpty, l.allSatisfy({ $0.isNumber || $0 == " " || $0 == "," }) {
                 out[out.count - 1] += ", " + l
             } else if l.contains("Operation not permitted") {
-                continue   // 老版本 watchdog 调 /bin/ps 被拒的噪音，新版已不用 ps
+                continue
             } else {
                 out.append(l)
             }
@@ -405,53 +640,102 @@ struct LogCard: View {
         return out
     }
 
+    private var hasRecentIncident: Bool {
+        if !state.watchdogLastError.isEmpty { return true }
+        if let evt = state.lastKillEvent, Date().timeIntervalSince(evt.date) < 300 { return true }
+        return false
+    }
+
     var body: some View {
         Card(title: "监控日志", icon: "text.alignleft",
-             subtitle: lines.isEmpty ? nil : "最近 \(lines.count) 行") {
-            HStack(spacing: 2) {
-                MiniButton(icon: "doc.on.doc", help: "复制全部") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(state.watchdogLogTail, forType: .string)
+             subtitle: lines.isEmpty ? "暂无日志" : "最近 \(lines.count) 行") {
+            HStack(spacing: 4) {
+                if expanded {
+                    MiniButton(icon: "doc.on.doc", help: "复制全部") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(state.watchdogLogTail, forType: .string)
+                    }
+                    MiniButton(icon: "folder", help: "在 Finder 中显示") {
+                        NSWorkspace.shared.activateFileViewerSelecting([AppPaths.watchdogLog])
+                    }
+                    MiniButton(icon: "arrow.clockwise", help: "刷新") { state.refreshWatchdog() }
                 }
-                MiniButton(icon: "folder", help: "在 Finder 中显示") {
-                    NSWorkspace.shared.activateFileViewerSelecting([AppPaths.watchdogLog])
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        expanded.toggle()
+                    }
+                } label: {
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(width: 22, height: 20)
                 }
-                MiniButton(icon: "arrow.clockwise", help: "刷新") { state.refreshWatchdog() }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help(expanded ? "收起日志" : "展开完整日志")
             }
         } content: {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        if lines.isEmpty {
-                            Text("（暂无日志）")
-                                .font(Theme.mono)
-                                .foregroundStyle(.secondary)
+            if expanded {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            if lines.isEmpty {
+                                Text("（暂无日志）")
+                                    .font(Theme.mono)
+                                    .foregroundStyle(.secondary)
+                            }
+                            ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
+                                LogLine(line: line).id(idx)
+                            }
                         }
-                        ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
-                            LogLine(line: line).id(idx)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 190)
+                    .background(Theme.wellBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.innerRadius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.Metric.innerRadius, style: .continuous)
+                            .strokeBorder(Theme.border, lineWidth: 1)
+                    )
+                    .onChange(of: lines.count) {
+                        if let last = lines.indices.last { proxy.scrollTo(last, anchor: .bottom) }
+                    }
+                    .onAppear {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                            if let last = lines.indices.last { proxy.scrollTo(last, anchor: .bottom) }
                         }
                     }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(height: 200)
+            } else {
+                HStack(spacing: 8) {
+                    if let last = lines.last {
+                        LogLine(line: last)
+                    } else {
+                        Text("（暂无最近事件）")
+                            .font(Theme.monoSmall)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
                 .background(Theme.wellBackground)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.innerRadius, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: Theme.Metric.innerRadius, style: .continuous)
                         .strokeBorder(Theme.border, lineWidth: 1)
                 )
-                .onChange(of: lines.count) {
-                    if let last = lines.indices.last { proxy.scrollTo(last, anchor: .bottom) }
-                }
-                .onAppear {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        if let last = lines.indices.last { proxy.scrollTo(last, anchor: .bottom) }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        expanded = true
                     }
                 }
-                .onChange(of: state.watchdogLogTail.isEmpty) {
-                    if let last = lines.indices.last { proxy.scrollTo(last, anchor: .bottom) }
-                }
+            }
+        }
+        .onAppear {
+            if hasRecentIncident {
+                expanded = true
             }
         }
     }
@@ -483,7 +767,6 @@ struct LogLine: View {
     private var parts: (String, String)? {
         guard line.hasPrefix("["), let close = line.firstIndex(of: "]") else { return nil }
         let ts = String(line[line.index(after: line.startIndex)..<close])
-        // 只保留 "MM-dd HH:mm:ss"，年份占地方
         let short = ts.count >= 19 ? String(ts.dropFirst(5)) : ts
         let msg = line[line.index(after: close)...].trimmingCharacters(in: .whitespaces)
         return (short, msg)
@@ -491,7 +774,7 @@ struct LogLine: View {
 
     private func color(for msg: String) -> Color {
         let m = msg.lowercased()
-        if m.contains("skip") || m.contains("edit mode") { return .secondary }   // 正常的"跳过"不该吵
+        if m.contains("skip") || m.contains("edit mode") { return .secondary }
         if m.contains("freeze") || m.contains("frozen") { return .red }
         if m.contains("kill") { return .red }
         if m.contains("error") || m.contains("warn") { return .orange }
@@ -514,7 +797,7 @@ struct Notice: View {
                 .foregroundStyle(color)
                 .padding(.top, 1)
             Text(text)
-                .font(.system(size: 11))
+                .font(Theme.TypeStyle.caption)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
             Spacer(minLength: 0)

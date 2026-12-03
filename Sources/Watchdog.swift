@@ -78,10 +78,49 @@ enum Watchdog {
         return kill(pid_t(pid), 0) == 0 || errno == EPERM
     }
 
+    private static let cacheLock = NSLock()
+    private static var cachedTail: (lines: Int, mtime: Date?, size: UInt64, text: String)?
+    private static var cachedConfig: (mtime: Date?, size: UInt64, config: WatchdogConfig?)?
+
+    private static func fileStamp(at url: URL) -> (Date?, UInt64)? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        let mtime = attrs[.modificationDate] as? Date
+        let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        return (mtime, size)
+    }
+
     static func tailLog(lines: Int = 50) -> String {
-        guard FileManager.default.fileExists(atPath: AppPaths.watchdogLog.path) else { return "" }
-        let r = Shell.run("/usr/bin/tail", args: ["-n", String(lines), AppPaths.watchdogLog.path])
-        return r.stdout
+        guard let (mtime, size) = fileStamp(at: AppPaths.watchdogLog) else { return "" }
+
+        cacheLock.lock()
+        if let c = cachedTail, c.lines == lines, c.mtime == mtime, c.size == size {
+            let hit = c.text
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
+
+        guard let fh = try? FileHandle(forReadingFrom: AppPaths.watchdogLog) else { return "" }
+        defer { try? fh.close() }
+        let maxBytes = UInt64(max(lines * 256, 16384))
+        let offset = size > maxBytes ? (size - maxBytes) : 0
+        if offset > 0 { try? fh.seek(toOffset: offset) }
+        guard let data = try? fh.readToEnd(),
+              let raw = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .ascii) else {
+            return ""
+        }
+        var rows = raw.split(separator: "\n", omittingEmptySubsequences: false)
+        // 从中间截断读入时丢弃首行残片，保证每行完整
+        if offset > 0, !rows.isEmpty { rows.removeFirst() }
+        let hasTrailingNL = raw.hasSuffix("\n")
+        if hasTrailingNL, rows.last?.isEmpty == true { rows.removeLast() }
+        var out = rows.suffix(lines).joined(separator: "\n")
+        if hasTrailingNL, !out.isEmpty { out += "\n" }
+
+        cacheLock.lock()
+        cachedTail = (lines, mtime, size, out)
+        cacheLock.unlock()
+        return out
     }
 
     private static let killEventFormatter: DateFormatter = {
@@ -108,10 +147,28 @@ enum Watchdog {
     }
 
     static func currentRunningConfig() -> WatchdogConfig? {
+        guard let (mtime, size) = fileStamp(at: AppPaths.watchdogScript) else { return nil }
+        cacheLock.lock()
+        if let c = cachedConfig, c.mtime == mtime, c.size == size {
+            let hit = c.config
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
+
         guard let text = try? String(contentsOf: AppPaths.watchdogScript, encoding: .utf8) else { return nil }
-        guard let project = extractShellValue(text, key: "PROJECT_PATH"),
-              let editor = extractShellValue(text, key: "UNITY_BIN") else { return nil }
-        return WatchdogConfig(project: project, editor: editor)
+        let cfg: WatchdogConfig?
+        if let project = extractShellValue(text, key: "PROJECT_PATH"),
+           let editor = extractShellValue(text, key: "UNITY_BIN") {
+            cfg = WatchdogConfig(project: project, editor: editor)
+        } else {
+            cfg = nil
+        }
+
+        cacheLock.lock()
+        cachedConfig = (mtime, size, cfg)
+        cacheLock.unlock()
+        return cfg
     }
 
     private static func extractShellValue(_ text: String, key: String) -> String? {

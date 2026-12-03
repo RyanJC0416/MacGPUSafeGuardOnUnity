@@ -16,9 +16,122 @@ struct FilePatch: Decodable, Identifiable, Equatable {
     let id: String
     let relativePath: String
     let rules: [FilePatchRule]
+    var packName: String = ""
+
+    enum CodingKeys: String, CodingKey {
+        case id, relativePath, rules
+    }
 
     /// 兜底文案：规则没写说明时用文件名
     var basename: String { (relativePath as NSString).lastPathComponent }
+}
+
+struct PatchPackMeta: Equatable {
+    let packName: String
+    let title: String
+    let subtitle: String
+    let icon: String
+}
+
+enum AdaptationCatalog {
+    static let runtimeScriptsKey = "__runtime_scripts__"
+
+    static let packOrder: [String] = [
+        "volumetric_clouds_metal",
+        "bintools_macos",
+        "p4_tool_macos",
+        "wwise_macos",
+        "unity_mcp_macos",
+    ]
+
+    static func packMeta(for packName: String) -> PatchPackMeta {
+        switch packName {
+        case "volumetric_clouds_metal":
+            return PatchPackMeta(
+                packName: packName,
+                title: "体积云 Metal 着色器",
+                subtitle: "HLSL / Compute 越界与 NaN 保护",
+                icon: "cloud.fill"
+            )
+        case "bintools_macos":
+            return PatchPackMeta(
+                packName: packName,
+                title: "BinTools 导表工具",
+                subtitle: "osx-arm64 原生编译与 Watch 增量构建修复",
+                icon: "tablecells"
+            )
+        case "p4_tool_macos":
+            return PatchPackMeta(
+                packName: packName,
+                title: "编辑器与 P4 工具链",
+                subtitle: "macOS 命令执行、P4 CLI、集合与视频兼容",
+                icon: "terminal"
+            )
+        case "wwise_macos":
+            return PatchPackMeta(
+                packName: packName,
+                title: "Wwise 音频系统",
+                subtitle: "Mac SoundBank 路径回退与平台分支兼容",
+                icon: "speaker.wave.2.fill"
+            )
+        case "unity_mcp_macos":
+            return PatchPackMeta(
+                packName: packName,
+                title: "Unity MCP 集成",
+                subtitle: "macOS 原生拉起 McpServer 与 Antigravity 部署",
+                icon: "puzzlepiece.extension.fill"
+            )
+        default:
+            return PatchPackMeta(
+                packName: packName,
+                title: packName.isEmpty ? "其他工程补丁" : packName,
+                subtitle: "跨平台局部锚点补丁",
+                icon: "wrench.and.screwdriver"
+            )
+        }
+    }
+
+    static func sortPackNames(_ names: [String]) -> [String] {
+        names.sorted { a, b in
+            let ia = packOrder.firstIndex(of: a) ?? Int.max
+            let ib = packOrder.firstIndex(of: b) ?? Int.max
+            if ia != ib { return ia < ib }
+            return a < b
+        }
+    }
+
+    static func description(for patch: FilePatch) -> String {
+        switch patch.id {
+        case "bintools-public-helper-osx": return "macOS 路径与跨平台进程辅助"
+        case "bintools-start-bat-osx": return "屏蔽 Windows .bat 脚本调用"
+        case "bintools-cmd-csproj-osx": return "osx-arm64 命令行构建目标"
+        case "bintools-core-csproj-osx": return "核心库跨平台编译配置"
+        case "bintools-cmd-program-watch": return "Watch 模式全量复检与幽灵报错清理"
+        case "cmdutils": return "macOS Shell 命令与终端适配"
+        case "perforceutils": return "Perforce CLI 跨平台调用适配"
+        case "dataunion-multivalue": return "Summer.Collections 跨平台兼容"
+        case "cutscene-video-macos": return "Cutscene 视频对比 macOS 兼容"
+        case "unity-mcp-window-macos": return "原生拉起 McpServer.dll（含 RollForward）"
+        case "unity-mcp-deploy-antigravity": return "新增 Antigravity 客户端部署选项"
+        case "worldvdb-precompute-bounds-guard": return "WorldVDB 预计算越界保护"
+        case "worldvdb-core-bounds-guard": return "WorldVDB 采样越界保护"
+        case "objectvdb-sky-lockfree-store": return "ObjectVDB 无锁写入修复"
+        case "worldvdb-density-premask-bounds-guard": return "密度预遮罩越界保护"
+        case "volumetric-clouds-raymarch-loop-guard": return "光线步进循环守卫"
+        case "volumetric-clouds-reprojection-nan-guard": return "重投影 NaN 清洗"
+        case "volumetric-clouds-reproject-sanitize": return "重投影 Compute 清洗"
+        case "wwise-mac-basepath-windows": return "SoundBank 路径回退 Windows 资源"
+        case "wwise-mac-build-preprocessor": return "Mac 构建预处理适配"
+        case "wwise-proxy-mac-platform": return "Wwise 平台分支兼容"
+        default: return shortenPath(patch.relativePath, keep: 3)
+        }
+    }
+
+    static func shortenPath(_ path: String, keep: Int = 3) -> String {
+        let parts = path.split(separator: "/").map(String.init)
+        guard parts.count > keep else { return path }
+        return "…/" + parts.suffix(keep).joined(separator: "/")
+    }
 }
 
 enum FilePatchStatus: Equatable {
@@ -39,13 +152,20 @@ enum FilePatcher {
     static let folderName = "patches"
 
     /// 从 App 包里读全部补丁定义。读不到返回空（不影响其它功能）。
-    static func loadAll() -> [FilePatch] {
-        guard let dir = Bundle.main.resourceURL?.appendingPathComponent(folderName) else { return [] }
+    static func loadAll(from dirURL: URL? = Bundle.main.resourceURL?.appendingPathComponent(folderName)) -> [FilePatch] {
+        guard let dir = dirURL else { return [] }
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return [] }
         var patches: [FilePatch] = []
-        for url in files where url.pathExtension.lowercased() == "json" {
+        let sortedFiles = files
+            .filter { $0.pathExtension.lowercased() == "json" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for url in sortedFiles {
             guard let data = try? Data(contentsOf: url) else { continue }
-            if let list = try? JSONDecoder().decode([FilePatch].self, from: data) {
+            let stem = url.deletingPathExtension().lastPathComponent
+            if var list = try? JSONDecoder().decode([FilePatch].self, from: data) {
+                for i in list.indices {
+                    list[i].packName = stem
+                }
                 patches.append(contentsOf: list)
             }
         }
@@ -54,7 +174,7 @@ enum FilePatcher {
 
     static func status(of patch: FilePatch, projectPath: String) -> FilePatchStatus {
         guard !projectPath.isEmpty else { return .conflict("未设置工程路径") }
-        let url = URL(fileURLWithPath: projectPath).appendingPathComponent(patch.relativePath)
+        let url = URL(fileURLWithPath: projectPath).appendingPathComponent(patch.relativePath).standardizedFileURL
         guard let text = try? String(contentsOf: url, encoding: .utf8) else {
             return .conflict("文件不存在或无法读取")
         }
@@ -73,7 +193,7 @@ enum FilePatcher {
 
     /// 打补丁。已跟踪的文件先 `p4 edit`，保证一次干净同步后补丁仍在 CL 里。
     static func apply(_ patch: FilePatch, projectPath: String, p4: P4Manager, changelist: String) -> InjectorResult {
-        let url = URL(fileURLWithPath: projectPath).appendingPathComponent(patch.relativePath)
+        let url = URL(fileURLWithPath: projectPath).appendingPathComponent(patch.relativePath).standardizedFileURL
         guard FileManager.default.fileExists(atPath: url.path) else {
             return InjectorResult(basename: patch.basename, action: "补丁跳过：文件不存在", ok: false)
         }

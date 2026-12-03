@@ -1,9 +1,51 @@
 import Foundation
 import SwiftUI
+import AppKit
 
 enum BusyKind: String, Hashable, Sendable {
     case watchdog, p4
     case injector, apply
+}
+
+enum HelperNavSection: String, CaseIterable, Identifiable, Hashable {
+    case overview
+    case exporter
+    case submit
+    case tapd
+    case renderAdapt
+    case settings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .overview: return "总览"
+        case .exporter: return "导表工具"
+        case .submit: return "提交工具"
+        case .tapd: return "TAPD 看板"
+        case .renderAdapt: return "Mac 适配"
+        case .settings: return "设置"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .overview: return "shield.lefthalf.filled"
+        case .exporter: return "tablecells"
+        case .submit: return "paperplane.fill"
+        case .tapd: return "checklist"
+        case .renderAdapt: return "cpu"
+        case .settings: return "gearshape"
+        }
+    }
+
+    static var workspaceItems: [HelperNavSection] {
+        [.overview, .exporter, .submit, .tapd]
+    }
+
+    static var systemItems: [HelperNavSection] {
+        [.renderAdapt, .settings]
+    }
 }
 
 @MainActor
@@ -44,6 +86,34 @@ final class AppState: ObservableObject {
     @Published var lastSnapshotDeleteSummary: String = ""
     @Published var unityTmpSizes: UnityTmpSizes = UnityTmpSizes()
     @Published var lastUnityTmpDeleteSummary: String = ""
+
+    @Published var activeSection: HelperNavSection = .overview
+    @Published var activeSettingsTab: SettingsSection = .general
+    var openTapdFloatHandler: (() -> Void)? = nil
+    @Published var pendingOpenTapdFloat: Bool = false
+
+    @Published var submitSelectedCL: String = ""
+    @Published var submitDescDraft: String = ""
+    @Published var exporterSearchText: String = ""
+
+    let submitLogStore = SubmitLogStore()
+    let submitBridge = SubmitBridge()
+    let tapdStore = TapdStore()
+    @Published var exporterScan: ExporterScanResult? = nil
+    @Published var exporterScanning: Bool = false
+    @Published var exporterRunning: Bool = false
+    @Published var exporterLastResult: ExporterRunResult? = nil
+    @Published var exporterLastBinResult: ExporterBinToolsResult? = nil
+    @Published var exporterError: String? = nil
+    @Published var exporterCheckoutTarget: String = "auto"
+    @Published var exporterCLDesc: String = "[config] table update"
+    @Published var exporterSelectedSheetKeys: Set<String> = []
+
+    let exporterLogStore = ExporterLogStore()
+    @Published var lingshuTools: [LingshuToolRow] = []
+    @Published var lingshuMessage: String = ""
+    @Published var binToolsServiceState: BinToolsServiceState = .stopped
+    private let binToolsService = BinToolsWatchService()
 
     @Published private(set) var busy: Set<BusyKind> = []
 
@@ -88,6 +158,7 @@ final class AppState: ObservableObject {
         // 启动时静默检查：失败不打扰（上次是 Keychain 里过期的 token 导致一开窗就挂红字）
         checkForUpdates(interactive: false)
         refreshSnapshotSizes()
+        refreshLingshuTools()
     }
 
     func makeP4() -> P4Manager {
@@ -220,20 +291,24 @@ final class AppState: ObservableObject {
         }
     }
 
-    func refreshWatchdog() {
-        guard !busy.contains(.watchdog) else { return }
-        busy.insert(.watchdog)
+    private var isRefreshingWatchdog = false
+
+    func refreshWatchdog(silent: Bool = false) {
+        guard !isRefreshingWatchdog, !busy.contains(.watchdog) else { return }
+        isRefreshingWatchdog = true
+        if !silent { busy.insert(.watchdog) }
         Task.detached(priority: .userInitiated) {
             let s = Watchdog.status()
             let t = Watchdog.tailLog(lines: 80)
             let lastKill = Watchdog.parseLastKillEvent(from: t)
             let runningCfg = Watchdog.currentRunningConfig()
             await MainActor.run {
-                self.watchdogStatus = s
-                self.watchdogLogTail = t
-                self.lastKillEvent = lastKill
-                self.watchdogRunningConfig = runningCfg
-                self.busy.remove(.watchdog)
+                if self.watchdogStatus != s { self.watchdogStatus = s }
+                if self.watchdogLogTail != t { self.watchdogLogTail = t }
+                if self.lastKillEvent != lastKill { self.lastKillEvent = lastKill }
+                if self.watchdogRunningConfig != runningCfg { self.watchdogRunningConfig = runningCfg }
+                self.isRefreshingWatchdog = false
+                if !silent { self.busy.remove(.watchdog) }
             }
         }
     }
@@ -333,6 +408,7 @@ final class AppState: ObservableObject {
     /// 用户点刷新时如果上一次比对还没回来，以前是直接 return —— 看起来就是"点了没反应"。
     /// 现在排一个"再来一次"，保证最后一次点击的结果一定会显示。
     private var injectorRefreshPending = false
+    private var isRefreshingInjector = false
 
     /// - Parameter withP4: 同时向 P4 核实每个文件是否真的在 CL 里（用户点刷新、注入后、每 ~27 秒）。
     ///   以前只比文件哈希，CL 号直接显示设置里的值——CL 被删了照样显示"已同步 · CL xxx"。
@@ -346,9 +422,10 @@ final class AppState: ObservableObject {
 
     private nonisolated(unsafe) static var patchCache: [FilePatch]? = nil
 
-    func refreshInjector(withP4: Bool = true) {
-        if busy.contains(.injector) { injectorRefreshPending = true; return }
-        busy.insert(.injector)
+    func refreshInjector(withP4: Bool = true, silent: Bool = false) {
+        if isRefreshingInjector || busy.contains(.injector) { injectorRefreshPending = true; return }
+        isRefreshingInjector = true
+        if !silent { busy.insert(.injector) }
         let inj = makeInjector(channel: .innerSafe)
         let p4 = makeP4()
         let project = unityProjectPath
@@ -384,16 +461,20 @@ final class AppState: ObservableObject {
                 if case .conflict(let why) = st { summary.patchProblems.append("\(patch.basename)：\(why)") }
             }
             await MainActor.run {
-                self.filePatchRows = rows
-                self.injectorTargets = targets
-                self.injectorP4 = states
-                self.injectSummary = summary
-                self.injectorCheckedAt = Date()
+                var changed = false
+                if self.filePatchRows != rows { self.filePatchRows = rows; changed = true }
+                if self.injectorTargets != targets { self.injectorTargets = targets; changed = true }
+                if self.injectorP4 != states { self.injectorP4 = states; changed = true }
+                if self.injectSummary != summary { self.injectSummary = summary; changed = true }
+                if !silent || withP4 || changed {
+                    self.injectorCheckedAt = Date()
+                }
                 // 设置里记的 CL 跟着现实走：文件都在某个 CL 里时，以那个为准
                 if let real = summary.openedCL, real != "default", real != self.defaultChangelist {
                     self.defaultChangelist = real
                 }
-                self.busy.remove(.injector)
+                self.isRefreshingInjector = false
+                if !silent { self.busy.remove(.injector) }
                 if self.injectorRefreshPending {
                     self.injectorRefreshPending = false
                     self.refreshInjector()
@@ -588,14 +669,32 @@ final class AppState: ObservableObject {
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.refreshWatchdog()
-                self.refreshProcessList()
-                // 工程文件会在 App 之外变化（p4 sync / clean / revert），每 ~9 秒重新比对一次注入状态，
-                // 否则 UI 会一直停在旧结论上（11 个小文件的 sha256，开销可忽略）
                 self.injectorTick += 1
-                if self.injectorTick % 3 == 0 { self.refreshInjector(withP4: self.injectorTick % 9 == 0) }
+                let hasVisibleWindow = NSApp.windows.contains { $0.isVisible && $0.canBecomeKey }
+                if hasVisibleWindow {
+                    self.refreshWatchdog(silent: true)
+                    self.refreshProcessList()
+                    // 工程文件会在 App 之外变化（p4 sync / clean / revert），每 ~9 秒重新比对一次注入状态
+                    if self.injectorTick % 3 == 0 {
+                        self.refreshInjector(withP4: self.injectorTick % 9 == 0, silent: true)
+                        self.refreshLingshuTools()
+                    }
+                } else {
+                    // 窗口关到菜单栏后每 ~9 秒同步更新 Watchdog 与 Unity 进程状态，确保菜单栏图标与结束按钮始终实时
+                    if self.injectorTick % 3 == 0 {
+                        self.refreshWatchdog(silent: true)
+                        self.refreshProcessList()
+                    }
+                }
             }
         }
+    }
+
+    func refreshOnReveal() {
+        refreshWatchdog(silent: true)
+        refreshProcessList()
+        refreshInjector(withP4: true, silent: true)
+        refreshLingshuTools()
     }
 
     func stopBackgroundRefresh() {
@@ -630,6 +729,162 @@ final class AppState: ObservableObject {
                 self.refreshInjector()
             }
         }
+    }
+
+    // MARK: - 灵枢导表台动作
+
+    func refreshExporterScan() {
+        guard !exporterScanning else { return }
+        exporterScanning = true
+        exporterError = nil
+        let project = unityProjectPath
+        Task {
+            do {
+                let res = try await ExporterBridge.scan(unityProjectPath: project)
+                self.exporterScan = res
+                self.exporterScanning = false
+            } catch {
+                self.exporterError = error.localizedDescription
+                self.exporterScanning = false
+            }
+        }
+    }
+
+    func runExporterForSelectedSheets(checkoutCL: String?, clDesc: String, ignoreStale: Bool) {
+        guard !exporterRunning, !exporterSelectedSheetKeys.isEmpty else { return }
+        var grouped: [String: [String]] = [:]
+        for key in exporterSelectedSheetKeys {
+            let parts = key.components(separatedBy: "||")
+            guard parts.count == 2 else { continue }
+            grouped[parts[0], default: []].append(parts[1])
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: grouped, options: []),
+              let jsonStr = String(data: data, encoding: .utf8) else { return }
+        exporterRunning = true
+        exporterError = nil
+        exporterLastResult = nil
+        exporterLastBinResult = nil
+        let actionLabel = checkoutCL == nil ? "仅导出" : "导出并 Checkout"
+        exporterLogStore.beginRun(initialMessage: "[开始] \(actionLabel) · \(grouped.count) 个大表 / \(exporterSelectedSheetKeys.count) 个 Sheet...")
+        var args = ["run-pipeline", "--tables-json", jsonStr, "--stream", "--json"]
+        if binToolsServiceState.isActive {
+            args.append("--skip-bintools")
+        }
+        if let cl = checkoutCL, !cl.isEmpty {
+            args.append(contentsOf: ["--checkout-cl", cl, "--cl-desc", clDesc.isEmpty ? "[config] table update" : clDesc])
+        }
+        if ignoreStale { args.append("--ignore-stale") }
+        executeExporter(args: args)
+    }
+
+    func runBinToolsOnly() {
+        guard !exporterRunning else { return }
+        exporterRunning = true
+        exporterError = nil
+        exporterLastResult = nil
+        exporterLastBinResult = nil
+        exporterLogStore.beginRun(initialMessage: "[开始] 直接运行 macOS 原生 BinCmd 生成 data.bytes...")
+        executeExporter(args: ["run-bintools", "--stream", "--json"])
+    }
+
+    private func executeExporter(args: [String]) {
+        let project = unityProjectPath
+        Task {
+            do {
+                let (rc, runRes, binRes) = try await ExporterBridge.runCommand(
+                    unityProjectPath: project,
+                    subcommandArgs: args,
+                    onLog: { line in
+                        self.exporterLogStore.appendBatch([line], parseBuildTree: false)
+                    }
+                )
+                self.exporterLastResult = runRes
+                self.exporterLastBinResult = binRes
+                self.exporterLogStore.applyRunResult(runRes: runRes, binRes: binRes)
+                if let err = runRes?.fatal_errors.first ?? binRes?.fatal_errors.first {
+                    self.exporterError = err
+                } else if rc != 0 && self.exporterError == nil {
+                    self.exporterError = "导表过程发现校验错误或阻断（退出码 \(rc)），请查看下方诊断。"
+                }
+                self.exporterRunning = false
+                self.refreshExporterScan()
+            } catch {
+                self.exporterError = error.localizedDescription
+                self.exporterRunning = false
+            }
+        }
+    }
+
+    // MARK: - 灵枢工具台 + BinTools 常驻服务
+
+    func resolvedWorkspaceRoot() -> String {
+        ExporterBridge.workspaceRoot(from: unityProjectPath) ?? ""
+    }
+
+    func refreshLingshuTools() {
+        let ws = resolvedWorkspaceRoot()
+        Task.detached(priority: .utility) {
+            let rows = CrossOverWine.snapshotRows(workspaceRoot: ws)
+            await MainActor.run {
+                if self.lingshuTools != rows {
+                    self.lingshuTools = rows
+                }
+            }
+        }
+    }
+
+    func launchLingshuTool(_ spec: LingshuToolSpec) {
+        let ws = resolvedWorkspaceRoot()
+        if let err = CrossOverWine.launch(spec, workspaceRoot: ws) {
+            lingshuMessage = err
+        } else {
+            lingshuMessage = "已拉起 \(spec.title)"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                self?.refreshLingshuTools()
+            }
+        }
+    }
+
+    func stopLingshuTool(_ spec: LingshuToolSpec) {
+        Task.detached(priority: .userInitiated) {
+            CrossOverWine.stop(spec)
+            await MainActor.run {
+                self.lingshuMessage = "已关闭 \(spec.title)"
+                self.refreshLingshuTools()
+            }
+        }
+    }
+
+    func startBinToolsService() {
+        guard !binToolsServiceState.isActive else { return }
+        binToolsServiceState = .starting
+        let ws = resolvedWorkspaceRoot()
+        exporterLogStore.beginRun(initialMessage: "[服务] 准备开启 BinTools 自动监听...")
+        binToolsService.start(
+            workspaceRoot: ws,
+            onBatch: { lines in
+                Task { @MainActor in
+                    self.exporterLogStore.appendBatch(lines, parseBuildTree: true)
+                    if lines.contains("[WATCH_BUILD_DONE]") {
+                        self.refreshExporterScan()
+                    }
+                }
+            },
+            onState: { st in
+                Task { @MainActor in
+                    self.binToolsServiceState = st
+                }
+            }
+        )
+    }
+
+    func stopBinToolsService() {
+        binToolsService.stop()
+        binToolsServiceState = .stopped
+    }
+
+    func triggerBinToolsServiceRun() {
+        binToolsService.triggerRun()
     }
 
 }

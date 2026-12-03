@@ -1,8 +1,140 @@
 import SwiftUI
 import AppKit
 
-/// 设置窗口：左侧分组导航 + 右侧内容。
-/// 以前是一条 1400px 的长滚动，找"注入"要翻半屏；现在按用途分五组，每组一屏以内。
+/// 独立 Mac 适配页面（工作台侧栏「Mac 适配」）
+struct RenderAdaptPageView: View {
+    @EnvironmentObject var state: AppState
+
+    private var targets: [InjectorTarget] { state.injectorTargets.scriptsWithMetaMerged }
+    private var totalRules: Int {
+        state.filePatchRows.reduce(0) { $0 + $1.patch.rules.count }
+    }
+    private var contentPending: Bool { targets.contains { $0.status == .drift || $0.status == .missing } }
+    private var p4Pending: Bool { state.injectSummary.p4Known && !state.injectSummary.notInP4.isEmpty }
+    private var patchPending: Bool { state.injectSummary.patchesPending > 0 }
+    private var pending: Bool { contentPending || p4Pending || patchPending }
+    private var busy: Bool { state.busy.contains(.injector) || state.busy.contains(.p4) }
+
+    private var primaryTitle: String {
+        if contentPending { return "注入到工程" }
+        if p4Pending { return "补加到 CL" }
+        if patchPending { return "立即打补丁" }
+        return "已全部就绪"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HIGPageHeader(
+                title: "Mac 适配",
+                subtitle: "\(targets.count) 个 Metal 运行时脚本 · \(state.filePatchRows.count) 个工程补丁（\(totalRules) 处规则）· 自动纳入 P4 CL",
+                icon: "cpu",
+                iconColor: .purple
+            ) {
+                HStack(spacing: 8) {
+                    if busy {
+                        ProgressView().controlSize(.mini)
+                        Text("核实中…")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    } else if let at = state.injectorCheckedAt {
+                        Text("核实于 \(InjectSettings.timeFmt.string(from: at))")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Button {
+                        state.refreshP4()
+                        state.refreshInjector(withP4: true)
+                    } label: {
+                        Label("刷新核实", systemImage: "arrow.clockwise")
+                            .font(.system(size: 11))
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(busy)
+
+                    Button {
+                        state.applyInnerSafe()
+                    } label: {
+                        if state.busy.contains(.apply) {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Label(primaryTitle, systemImage: pending ? "square.and.arrow.down" : "checkmark.circle.fill")
+                                .font(.system(size: 11))
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(!pending || state.unityProjectPath.isEmpty || state.busy.contains(.apply))
+                }
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.Metric.gap) {
+                    InjectSettings()
+                }
+                .padding(Theme.Metric.windowPad)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .onAppear {
+            if state.p4Env.user.isEmpty { state.refreshP4() }
+            state.refreshInjector()
+        }
+    }
+}
+
+/// 统一设置页面（工作台侧栏「设置」— 顶部分段切换，消除嵌套双侧栏）
+struct SettingsPageView: View {
+    @EnvironmentObject var state: AppState
+
+    private static let settingTabs: [SettingsSection] = [.general, .perforce, .cleanup, .about]
+
+    var body: some View {
+        let activeTab: SettingsSection = Self.settingTabs.contains(state.activeSettingsTab)
+            ? state.activeSettingsTab : .general
+
+        VStack(spacing: 0) {
+            HIGPageHeader(
+                title: "设置",
+                subtitle: activeTab.caption,
+                icon: "gearshape.fill",
+                iconColor: .secondary
+            ) {
+                HIGSegmentBar(
+                    items: Self.settingTabs,
+                    selection: Binding(
+                        get: { activeTab },
+                        set: { state.activeSettingsTab = $0 }
+                    ),
+                    title: { $0.title }
+                )
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.Metric.gap) {
+                    switch activeTab {
+                    case .general: GeneralSettings()
+                    case .perforce: PerforceSettings()
+                    case .inject: InjectSettings()
+                    case .cleanup: CleanupSettings()
+                    case .about: AboutSettings()
+                    }
+                }
+                .padding(Theme.Metric.windowPad)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .onAppear {
+            if state.p4Env.user.isEmpty { state.refreshP4() }
+            state.refreshSnapshotSizes()
+            state.refreshUnityTmpSizes()
+        }
+    }
+}
+
+/// 保留 SettingsWindow 类型，供旧引用兼容
 struct SettingsWindow: View {
     @EnvironmentObject var state: AppState
     @State private var section: SettingsSection = .inject
@@ -103,7 +235,7 @@ struct SettingsWindow: View {
     }
 }
 
-enum SettingsSection: String, CaseIterable, Identifiable {
+enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     case inject, general, perforce, cleanup, about
     var id: String { rawValue }
 
@@ -170,7 +302,7 @@ struct PerforceSettings: View {
         } content: {
             PathRow(label: "p4 程序", path: $state.p4Binary, kind: .file, placeholder: "/usr/local/bin/p4")
             field("服务器", text: $state.p4Port, placeholder: "host:1666")
-            field("Workspace", text: $state.p4Client, placeholder: "WorkSpace_Ryan_Mac")
+            field("Workspace", text: $state.p4Client, placeholder: "MyMacWorkspace")
             field("用户", text: $state.p4User, placeholder: "留空则读 ~/.p4tickets")
             HStack(spacing: 8) {
                 label("密码")
@@ -266,124 +398,117 @@ struct PerforceSettings: View {
     }
 }
 
-// MARK: - 注入
+// MARK: - Mac 适配模块面板（分组折叠 + 搜索 + 状态筛选）
+
+enum AdaptFilterMode: String, CaseIterable, Identifiable, Hashable {
+    case all = "全部"
+    case attention = "待处理"
+    case scripts = "运行时脚本"
+    case patches = "工程补丁"
+    var id: String { rawValue }
+}
 
 struct InjectSettings: View {
     @EnvironmentObject var state: AppState
+    @State private var filter: AdaptFilterMode = .all
+    @State private var query: String = ""
+    @State private var expandedPacks: Set<String> = []
+    @State private var initializedExpansion = false
+    @State private var showNotes = false
 
     private var targets: [InjectorTarget] { state.injectorTargets.scriptsWithMetaMerged }
     private var summary: InjectSummary { state.injectSummary }
-    private var contentPending: Bool { targets.contains { $0.status == .drift || $0.status == .missing } }
-    /// 内容一致但没进 P4，也算"需要处理"：注入的收尾步骤会把它们 add 进 CL
-    private var p4Pending: Bool { summary.p4Known && !summary.notInP4.isEmpty }
-    private var patchPending: Bool { summary.patchesPending > 0 }
-    private var pending: Bool { contentPending || p4Pending || patchPending }
+    private var patchRows: [FilePatchRow] { state.filePatchRows }
 
-    private var blocker: String? {
-        if state.unityProjectPath.isEmpty { return "先在「Unity」里设置工程路径" }
-        return nil
+    private var scriptIssueCount: Int {
+        targets.filter { targetNeedsAttention($0) }.count
     }
 
-    private var busy: Bool { state.busy.contains(.injector) || state.busy.contains(.p4) }
+    private var patchIssueCount: Int {
+        patchRows.filter { $0.status != .applied }.count
+    }
+
+    private var totalItemsCount: Int { targets.count + patchRows.count }
+    private var totalAttentionCount: Int { scriptIssueCount + patchIssueCount }
+
+    private var qLower: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var visibleScripts: [InjectorTarget] {
+        guard filter == .all || filter == .attention || filter == .scripts else { return [] }
+        return targets.filter { t in
+            if filter == .attention && !targetNeedsAttention(t) { return false }
+            if !qLower.isEmpty {
+                let hay = "\(t.basename) \(t.relativePath) \(purpose(t.basename))".lowercased()
+                if !hay.contains(qLower) { return false }
+            }
+            return true
+        }
+    }
+
+    private var visiblePatchGroups: [(meta: PatchPackMeta, rows: [FilePatchRow])] {
+        guard filter == .all || filter == .attention || filter == .patches else { return [] }
+        let grouped = Dictionary(grouping: patchRows) { $0.patch.packName }
+        let orderedNames = AdaptationCatalog.sortPackNames(Array(grouped.keys))
+        var result: [(meta: PatchPackMeta, rows: [FilePatchRow])] = []
+        for packName in orderedNames {
+            let meta = AdaptationCatalog.packMeta(for: packName)
+            let rows = (grouped[packName] ?? []).filter { row in
+                if filter == .attention && row.status == .applied { return false }
+                if !qLower.isEmpty {
+                    let desc = AdaptationCatalog.description(for: row.patch)
+                    let hay = "\(row.patch.basename) \(row.patch.relativePath) \(desc) \(meta.title)".lowercased()
+                    if !hay.contains(qLower) { return false }
+                }
+                return true
+            }
+            if !rows.isEmpty {
+                result.append((meta: meta, rows: rows))
+            }
+        }
+        return result
+    }
+
+    private var isForceExpanded: Bool {
+        !qLower.isEmpty || filter == .attention
+    }
+
+    private var allGroupKeys: [String] {
+        [AdaptationCatalog.runtimeScriptsKey] + visiblePatchGroups.map { $0.meta.packName }
+    }
 
     var body: some View {
-        Card(title: "Mac Render Adapt", icon: "cpu", subtitle: "Assets/scripts/Performance/") {
-            HStack(spacing: 4) {
-                if busy {
-                    ProgressView().controlSize(.mini)
-                    Text("正在向 P4 核实…").font(.system(size: 10)).foregroundStyle(.tertiary)
-                } else if let at = state.injectorCheckedAt {
-                    Text("核实于 \(Self.timeFmt.string(from: at))")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
-                }
-                MiniButton(icon: "arrow.clockwise", help: "重新比对文件，并向 P4 核实 CL（后台每 27 秒也会核实一次）") {
-                    state.refreshP4()
-                    state.refreshInjector(withP4: true)
-                }
-                .disabled(busy)
-            }
-        } content: {
-            HStack(spacing: 6) {
-                InjectStatusPills(summary: summary,
-                                  syncedCount: targets.filter { $0.status == .inSync }.count,
-                                  total: targets.count)
-                Spacer()
-            }
-            if let err = summary.p4Error {
-                Notice(icon: "exclamationmark.triangle.fill", color: .orange,
-                       text: "连不上 P4，无法确认文件是否在 CL 里：\(err)")
-            }
-
-            VStack(spacing: 0) {
-                ForEach(Array(targets.enumerated()), id: \.element.id) { idx, t in
-                    HStack(spacing: 8) {
-                        Image(systemName: icon(t.status))
-                            .font(.system(size: 12))
-                            .foregroundStyle(color(t.status))
-                            .frame(width: 16)
-                        Text(t.basename)
-                            .font(Theme.mono)
-                        Text(purpose(t.basename))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer()
-                        Pill(text: label(t.status), color: color(t.status))
-                        p4Pill(for: t)
-                    }
-                    .padding(.vertical, 6)
-                    if idx < targets.count - 1 { Divider() }
-                }
-            }
-
-            if !state.filePatchRows.isEmpty {
-                Divider().padding(.vertical, 2)
-                ForEach(state.filePatchRows) { row in
-                    HStack(spacing: 8) {
-                        Image(systemName: patchIcon(row.status))
-                            .font(.system(size: 12))
-                            .foregroundStyle(patchColor(row.status))
-                            .frame(width: 16)
-                        Text(row.patch.basename)
-                            .font(Theme.mono)
-                        Text("工程脚本补丁")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Pill(text: patchLabel(row.status), color: patchColor(row.status))
-                    }
-                    .padding(.vertical, 6)
-                }
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    state.applyInnerSafe()
-                } label: {
-                    Label(buttonTitle, systemImage: pending ? "square.and.arrow.down" : "checkmark")
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!pending || blocker != nil || state.busy.contains(.apply))
-
-                if state.busy.contains(.apply) {
-                    ProgressView().controlSize(.small)
-                } else if let blocker {
-                    Text(blocker).font(.system(size: 11)).foregroundStyle(.orange)
-                } else if !pending {
-                    Text(summary.p4OK ? "内容一致，且全部在 P4 CL 里" : "内容一致")
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                } else if p4Pending && !contentPending {
-                    Text("文件在磁盘上，但没进 CL：下次 sync / clean 会被删掉")
-                        .font(.system(size: 11)).foregroundStyle(.red)
-                }
-                Spacer()
-            }
-            .padding(.top, 4)
+        // 状态摘要条 + P4 / 路径提醒
+        HStack(spacing: 8) {
+            InjectStatusPills(summary: summary,
+                              syncedCount: targets.filter { $0.status == .inSync }.count,
+                              total: targets.count)
+            Spacer()
+            Text("共 \(targets.count + patchRows.count) 项托管文件")
+                .font(Theme.TypeStyle.caption)
+                .foregroundStyle(.secondary)
         }
 
+        if state.unityProjectPath.isEmpty {
+            Notice(icon: "exclamationmark.triangle.fill", color: .orange,
+                   text: "请先在「设置 → Unity」里设置工程路径。")
+        } else if let err = summary.p4Error {
+            Notice(icon: "exclamationmark.triangle.fill", color: .orange,
+                   text: "连不上 P4，无法确认文件是否在 CL 里：\(err)")
+        } else if summary.p4Known && !summary.notInP4.isEmpty && !targets.contains(where: { $0.status != .inSync }) {
+            Notice(icon: "exclamationmark.triangle.fill", color: .red,
+                   text: "有 \(summary.notInP4.count) 个脚本在磁盘上但未纳入 P4 CL，下次 sync / clean 会被删掉。")
+        }
+
+        // 上次执行结果（可关闭）
         if !state.lastApplyResults.isEmpty {
-            Card(title: "上次注入结果", icon: "list.bullet.rectangle") {
+            Card(title: "上次同步与补丁结果", icon: "list.bullet.rectangle") {
+                Button("收起") {
+                    state.lastApplyResults = []
+                }
+                .controlSize(.mini)
+            } content: {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(state.lastApplyResults) { r in
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -402,12 +527,281 @@ struct InjectSettings: View {
             }
         }
 
-        Card(title: "注意", icon: "lightbulb") {
+        // 搜索 + 状态分段筛选 + 全展/全折
+        HStack(spacing: 10) {
+            HIGSearchField(prompt: "搜索文件名 / 路径 / 模块用途…", text: $query)
+                .frame(minWidth: 180, maxWidth: 320)
+
+            Spacer(minLength: 8)
+
+            HIGSegmentBar(
+                items: AdaptFilterMode.allCases,
+                selection: $filter,
+                title: { $0.rawValue },
+                badge: { mode in
+                    switch mode {
+                    case .all: return totalItemsCount
+                    case .attention: return totalAttentionCount > 0 ? totalAttentionCount : nil
+                    case .scripts: return targets.count
+                    case .patches: return patchRows.count
+                    }
+                }
+            )
+
+            HStack(spacing: 2) {
+                MiniButton(icon: "rectangle.expand.vertical", help: "全部展开") {
+                    expandedPacks = Set(allGroupKeys)
+                }
+                MiniButton(icon: "rectangle.compress.vertical", help: "全部折叠") {
+                    expandedPacks.removeAll()
+                }
+            }
+        }
+
+        // 6 大模块卡片列表
+        if visibleScripts.isEmpty && visiblePatchGroups.isEmpty {
+            HIGEmptyState(
+                icon: filter == .attention ? "checkmark.seal.fill" : "magnifyingglass",
+                iconColor: filter == .attention ? .green : .secondary,
+                title: filter == .attention ? "全部 \(totalItemsCount) 项 Mac 适配均已生效" : "没有匹配的适配条目",
+                caption: filter == .attention ? "5 个 Metal 运行时脚本与 \(patchRows.count) 个跨平台补丁文件均与真源一致。" : "请尝试修改搜索关键词或切换筛选类别。"
+            )
+            .frame(minHeight: 220)
+        } else {
+            VStack(spacing: 10) {
+                if !visibleScripts.isEmpty {
+                    runtimeScriptsGroupCard(visibleScripts)
+                }
+
+                ForEach(visiblePatchGroups, id: \.meta.packName) { group in
+                    patchPackGroupCard(meta: group.meta, rows: group.rows)
+                }
+            }
+        }
+
+        // 可折叠说明，减少常驻噪音
+        DisclosureGroup(isExpanded: $showNotes) {
             VStack(alignment: .leading, spacing: 4) {
                 bullet("Editor 里只跑运行时修复（Metal buffer 兜底、VG 修复），画质档位等只在打包版生效——Editor 改了会被 Unity 写回资产。")
-                bullet("脚本和 .meta（固定 GUID）一起写入并 p4 add 进 CL；只 checkout，不提交。CL 状态以 P4 实际查询为准。")
-                bullet("注入后需要回到 Unity 等它编译完成。")
+                bullet("运行时脚本连同固定 GUID 的 .meta 一起写入并 p4 add 进 CL；工程补丁仅对受控锚点做精确替换并自动 p4 edit，绝不覆盖他人新代码。")
+                bullet("注入或打补丁完成后，切回 Unity 或触发刷新等待编译通过即可生效。")
             }
+            .padding(.top, 6)
+        } label: {
+            Text("说明与注意事项")
+                .font(Theme.TypeStyle.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.top, 4)
+        .onAppear {
+            syncDefaultExpansion(force: false)
+        }
+        .onChange(of: patchRows.count) { _, _ in
+            syncDefaultExpansion(force: false)
+        }
+    }
+
+    @ViewBuilder
+    private func runtimeScriptsGroupCard(_ list: [InjectorTarget]) -> some View {
+        let issues = list.filter { targetNeedsAttention($0) }.count
+        let isOpen = isForceExpanded || expandedPacks.contains(AdaptationCatalog.runtimeScriptsKey)
+
+        VStack(spacing: 0) {
+            Button {
+                toggleGroup(AdaptationCatalog.runtimeScriptsKey)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                    Image(systemName: "cpu")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.purple)
+                        .frame(width: 22, height: 22)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.purple.opacity(0.12)))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Metal 运行时脚本")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text("Assets/scripts/Performance/ · 运行时兜底、画质封顶与 VG 投影修复")
+                            .font(Theme.TypeStyle.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Pill(text: "\(list.count) 脚本", color: .secondary)
+                    if issues > 0 {
+                        Pill(text: "\(issues) 项待处理", color: .orange)
+                    } else {
+                        Pill(text: "全部一致", color: .green)
+                    }
+                }
+                .padding(.horizontal, Theme.Metric.cardPad)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isOpen {
+                Divider()
+                VStack(spacing: 0) {
+                    ForEach(Array(list.enumerated()), id: \.element.id) { idx, t in
+                        HStack(spacing: 8) {
+                            Image(systemName: icon(t.status))
+                                .font(.system(size: 12))
+                                .foregroundStyle(color(t.status))
+                                .frame(width: 16)
+                            Text(t.basename)
+                                .font(Theme.mono)
+                            Text(purpose(t.basename))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            Pill(text: label(t.status), color: color(t.status))
+                            p4Pill(for: t)
+                        }
+                        .padding(.horizontal, Theme.Metric.cardPad)
+                        .padding(.vertical, 7)
+                        if idx < list.count - 1 { Divider().padding(.leading, Theme.Metric.cardPad) }
+                    }
+                }
+            }
+        }
+        .background(Theme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.cardRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Metric.cardRadius, style: .continuous)
+                .strokeBorder(issues > 0 ? Color.orange.opacity(0.35) : Theme.border, lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func patchPackGroupCard(meta: PatchPackMeta, rows: [FilePatchRow]) -> some View {
+        let conflicts = rows.filter { if case .conflict = $0.status { return true }; return false }.count
+        let pendings = rows.filter { $0.status.isPending }.count
+        let totalRules = rows.reduce(0) { $0 + $1.patch.rules.count }
+        let isOpen = isForceExpanded || expandedPacks.contains(meta.packName)
+        let accent: Color = conflicts > 0 ? .red : (pendings > 0 ? .orange : .blue)
+
+        VStack(spacing: 0) {
+            Button {
+                toggleGroup(meta.packName)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                    Image(systemName: meta.icon)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .frame(width: 22, height: 22)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(accent.opacity(0.12)))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(meta.title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text(meta.subtitle)
+                            .font(Theme.TypeStyle.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Pill(text: "\(rows.count) 文件 · \(totalRules) 规则", color: .secondary)
+                    if conflicts > 0 {
+                        Pill(text: "\(conflicts) 项冲突", color: .red)
+                    } else if pendings > 0 {
+                        Pill(text: "\(pendings) 项待打", color: .orange)
+                    } else {
+                        Pill(text: "全部生效", color: .green)
+                    }
+                }
+                .padding(.horizontal, Theme.Metric.cardPad)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isOpen {
+                Divider()
+                VStack(spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
+                        HStack(spacing: 8) {
+                            Image(systemName: patchIcon(row.status))
+                                .font(.system(size: 12))
+                                .foregroundStyle(patchColor(row.status))
+                                .frame(width: 16)
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                HStack(spacing: 6) {
+                                    Text(row.patch.basename)
+                                        .font(Theme.mono)
+                                    Text(AdaptationCatalog.description(for: row.patch))
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Text(row.patch.relativePath)
+                                    .font(Theme.monoSmall)
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .help(row.patch.relativePath)
+                            }
+                            Spacer(minLength: 8)
+                            Pill(text: "\(row.patch.rules.count) 规则", color: .secondary)
+                            Pill(text: patchLabel(row.status), color: patchColor(row.status))
+                                .help(patchTooltip(row.status))
+                        }
+                        .padding(.horizontal, Theme.Metric.cardPad)
+                        .padding(.vertical, 7)
+                        if idx < rows.count - 1 { Divider().padding(.leading, Theme.Metric.cardPad) }
+                    }
+                }
+            }
+        }
+        .background(Theme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.cardRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Metric.cardRadius, style: .continuous)
+                .strokeBorder(conflicts > 0 ? Color.red.opacity(0.35) : (pendings > 0 ? Color.orange.opacity(0.35) : Theme.border), lineWidth: 1)
+        )
+    }
+
+    private func targetNeedsAttention(_ t: InjectorTarget) -> Bool {
+        if t.status != .inSync { return true }
+        let states = [state.injectorP4[t.relativePath], state.injectorP4[t.relativePath + ".meta"]].compactMap { $0 }
+        if states.contains(where: { $0 == .untracked || $0 == .unknown }) { return true }
+        return false
+    }
+
+    private func toggleGroup(_ key: String) {
+        withAnimation(.easeInOut(duration: 0.16)) {
+            if expandedPacks.contains(key) {
+                expandedPacks.remove(key)
+            } else {
+                expandedPacks.insert(key)
+            }
+        }
+    }
+
+    private func syncDefaultExpansion(force: Bool) {
+        guard !initializedExpansion || force else { return }
+        if patchRows.isEmpty && targets.isEmpty { return }
+        initializedExpansion = true
+        var autoOpen = Set<String>()
+        if targets.contains(where: { targetNeedsAttention($0) }) {
+            autoOpen.insert(AdaptationCatalog.runtimeScriptsKey)
+        }
+        for row in patchRows where row.status != .applied {
+            autoOpen.insert(row.patch.packName)
+        }
+        expandedPacks = autoOpen
+    }
+
+    private func patchTooltip(_ s: FilePatchStatus) -> String {
+        switch s {
+        case .applied: return "所有锚点规则均已生效"
+        case .pending: return "尚未应用此补丁，点击顶部按钮可一键注入"
+        case .partial: return "部分规则已生效，仍有规则待应用"
+        case .conflict(let msg): return msg
         }
     }
 
@@ -446,13 +840,6 @@ struct InjectSettings: View {
         case .partial: return "部分已打"
         case .conflict: return "锚点冲突"
         }
-    }
-
-    private var buttonTitle: String {
-        if contentPending { return "注入到工程" }
-        if p4Pending { return "补加到 CL" }
-        if patchPending { return "打工程补丁" }
-        return "已是最新"
     }
 
     /// 某个脚本（连同它的 .meta）在 P4 里的状态

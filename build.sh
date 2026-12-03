@@ -46,6 +46,21 @@ if [ -d "Resources/templates" ]; then
   cp -R Resources/templates/* "$APP/Contents/Resources/templates/"
 fi
 
+if [ -d "Resources/exporter" ]; then
+  mkdir -p "$APP/Contents/Resources/exporter"
+  cp -R Resources/exporter/* "$APP/Contents/Resources/exporter/"
+fi
+
+if [ -d "Resources/submit" ]; then
+  mkdir -p "$APP/Contents/Resources/submit"
+  cp -R Resources/submit/* "$APP/Contents/Resources/submit/"
+fi
+
+if [ -d "Resources/bincmd" ]; then
+  mkdir -p "$APP/Contents/Resources/bincmd"
+  cp -R Resources/bincmd/* "$APP/Contents/Resources/bincmd/"
+fi
+
 echo "Writing Info.plist…"
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -58,7 +73,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>CFBundleDisplayName</key><string>XYY_Mac_Helper</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>2.9.3</string>
+    <key>CFBundleShortVersionString</key><string>2.14.1</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>

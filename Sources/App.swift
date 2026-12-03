@@ -18,28 +18,54 @@ struct XYYMacHelperApp: App {
     }
 
     var body: some Scene {
-        WindowGroup(id: "main") {
-            MainWindow()
+        WindowGroup("XYY_Mac_Helper", id: "main") {
+            WorkbenchWindow()
                 .environmentObject(state)
-                .frame(minWidth: 740, minHeight: 580, alignment: .top)
+                .frame(minWidth: 920, minHeight: 620)
         }
-        .defaultSize(width: 780, height: 720)
+        .defaultSize(width: 1080, height: 740)
         .defaultPosition(.center)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") {
+                    state.activeSection = .settings
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+            CommandGroup(after: .sidebar) {
+                Section("导航") {
+                    Button("总览") { state.activeSection = .overview }
+                        .keyboardShortcut("1", modifiers: .command)
+                    Button("导表工具") { state.activeSection = .exporter }
+                        .keyboardShortcut("2", modifiers: .command)
+                    Button("提交工具") { state.activeSection = .submit }
+                        .keyboardShortcut("3", modifiers: .command)
+                    Button("TAPD 看板") { state.activeSection = .tapd }
+                        .keyboardShortcut("4", modifiers: .command)
+                    Button("Mac 适配") { state.activeSection = .renderAdapt }
+                        .keyboardShortcut("5", modifiers: .command)
+                }
+            }
+        }
 
-        WindowGroup(id: "settings") {
-            SettingsWindow()
+        WindowGroup("TAPD 浮窗", id: "tapd-float") {
+            TapdWidgetView(isFloatingWindow: true)
                 .environmentObject(state)
         }
-        .defaultSize(width: 720, height: 580)
-        .defaultPosition(.center)
+        .defaultSize(width: 400, height: 600)
+        .defaultPosition(.trailing)
     }
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var state: AppState?
     private var statusItem: NSStatusItem?
     private var cancellables = Set<AnyCancellable>()
+    private var lastIconState: WatchdogIconState?
+    private var lastKillTitle: String?
+    private var lastToggleTitle: String?
+    private var lastToggleRunning: Bool?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.activate(ignoringOtherApps: true)
@@ -57,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Self.recoverIfOffscreen(win)
                 win.makeKeyAndOrderFront(nil)
             }
+            state?.refreshOnReveal()
         }
         return true
     }
@@ -67,11 +94,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let btn = item.button {
             btn.image = MenuBarIconRenderer.image(for: state.iconState)
+            lastIconState = state.iconState
             btn.imagePosition = .imageOnly
             btn.imageScaling = .scaleProportionallyDown
             btn.toolTip = "XYY_Mac_Helper"
         }
-        item.menu = buildMenu()
+        let menu = buildMenu()
+        menu.delegate = self
+        item.menu = menu
         self.statusItem = item
 
         state.objectWillChange
@@ -80,7 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .store(in: &cancellables)
     }
 
-    private enum MenuTag: Int { case show = 1, killInfo, toggle, refresh, killEditor, killHub, update, quit }
+    private enum MenuTag: Int { case show = 1, openExporter, openSubmit, openTapd, openTapdFloat, toggleBinTools, killInfo, toggle, refresh, killEditor, killHub, update, quit }
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
@@ -91,7 +121,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(item)
         }
 
-        add("打开主窗口", #selector(showWindow), .show)
+        add("打开工作台", #selector(showWindow), .show)
+        add("导表工具", #selector(openExporterMenu), .openExporter)
+        add("提交工具", #selector(openSubmitMenu), .openSubmit)
+        add("TAPD 看板", #selector(openTapdMenu), .openTapd)
+        add("打开 TAPD 浮窗…", #selector(openTapdFloatMenu), .openTapdFloat)
+        add("BinTools 自动服务", #selector(toggleBinToolsMenu), .toggleBinTools)
         add("上次拦截：—", nil, .killInfo)
         menu.item(withTag: MenuTag.killInfo.rawValue)?.isEnabled = false
         menu.addItem(.separator())
@@ -110,15 +145,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // 用 tag 找菜单项：以前按标题找 "Check for Updates…"，标题一变成 "Checking…" 就再也找不到了
     private func updateMenu() {
         guard let menu = statusItem?.menu, let state = state else { return }
-        if let btn = statusItem?.button {
+        if lastIconState != state.iconState, let btn = statusItem?.button {
             btn.image = MenuBarIconRenderer.image(for: state.iconState)
+            lastIconState = state.iconState
         }
-        if let killInfo = menu.item(withTag: MenuTag.killInfo.rawValue) {
-            killInfo.title = state.lastKillEvent.map { "上次拦截：\(Self.shortFmt.string(from: $0.date))" } ?? "上次拦截：—"
+        let killTitle = state.lastKillEvent.map { "上次拦截：\(Self.shortFmt.string(from: $0.date))" } ?? "上次拦截：—"
+        if lastKillTitle != killTitle, let killInfo = menu.item(withTag: MenuTag.killInfo.rawValue) {
+            killInfo.title = killTitle
+            lastKillTitle = killTitle
         }
-        if let toggle = menu.item(withTag: MenuTag.toggle.rawValue) {
-            toggle.title = state.watchdogStatus.running ? "卡死监控：运行中" : "卡死监控：已关闭"
-            toggle.state = state.watchdogStatus.running ? .on : .off
+        let running = state.watchdogStatus.running
+        let toggleTitle = running ? "卡死监控：运行中" : "卡死监控：已关闭"
+        if (lastToggleRunning != running || lastToggleTitle != toggleTitle),
+           let toggle = menu.item(withTag: MenuTag.toggle.rawValue) {
+            toggle.title = toggleTitle
+            toggle.state = running ? .on : .off
+            lastToggleRunning = running
+            lastToggleTitle = toggleTitle
+        }
+        if let btItem = menu.item(withTag: MenuTag.toggleBinTools.rawValue) {
+            let btOn = state.binToolsServiceState.isActive
+            btItem.title = "BinTools 自动服务：\(state.binToolsServiceState.label)"
+            btItem.state = btOn ? .on : .off
         }
         let editorOn = state.unityProcesses.editorRunning
         menu.item(withTag: MenuTag.killEditor.rawValue)?.isEnabled = editorOn
@@ -137,11 +185,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func menuWillOpen(_ menu: NSMenu) {
+        state?.refreshWatchdog(silent: true)
+        state?.refreshProcessList()
+        updateMenu()
+    }
+
     @objc private func showWindow() {
         NSApp.activate(ignoringOtherApps: true)
-        for win in NSApp.windows where win.canBecomeKey {
-            win.makeKeyAndOrderFront(nil)
+        if let mainWin = NSApp.windows.first(where: { $0.title != "TAPD 浮窗" && $0.canBecomeKey }) {
+            Self.recoverIfOffscreen(mainWin)
+            mainWin.makeKeyAndOrderFront(nil)
+        } else {
+            for win in NSApp.windows where win.canBecomeKey {
+                Self.recoverIfOffscreen(win)
+                win.makeKeyAndOrderFront(nil)
+            }
+        }
+        state?.refreshOnReveal()
+    }
+
+    @objc private func openExporterMenu() {
+        state?.activeSection = .exporter
+        showWindow()
+    }
+
+    @objc private func openSubmitMenu() {
+        state?.activeSection = .submit
+        showWindow()
+    }
+
+    @objc private func openTapdMenu() {
+        state?.activeSection = .tapd
+        showWindow()
+    }
+
+    @objc private func openTapdFloatMenu() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let win = NSApp.windows.first(where: { $0.title == "TAPD 浮窗" && $0.canBecomeKey }) {
             Self.recoverIfOffscreen(win)
+            win.makeKeyAndOrderFront(nil)
+            return
+        }
+        if let handler = state?.openTapdFloatHandler {
+            handler()
+        } else {
+            state?.pendingOpenTapdFloat = true
+            showWindow()
+        }
+    }
+
+    @objc private func toggleBinToolsMenu() {
+        if state?.binToolsServiceState.isActive == true {
+            state?.stopBinToolsService()
+        } else {
+            state?.startBinToolsService()
         }
     }
 
@@ -191,6 +289,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if state?.watchdogStatus.running == true {
             _ = Watchdog.stop()
         }
+        state?.stopBinToolsService()
+        state?.submitBridge.terminateIfRunning()
     }
 
     private static let shortFmt: DateFormatter = {
