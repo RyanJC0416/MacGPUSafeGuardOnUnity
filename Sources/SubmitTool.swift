@@ -156,6 +156,37 @@ struct SubmitActionResult: Codable {
     let error: String?
 }
 
+struct SubmitSyncConflictItem: Codable, Identifiable, Hashable {
+    let depotFile: String
+    let streamPath: String
+    let clientFile: String
+    let rev: String
+    var reason: String
+    let raw_message: String
+    let is_opened: Bool
+    let opened_action: String
+    let opened_cl: String
+
+    var id: String { depotFile.isEmpty ? clientFile : depotFile }
+    var fileName: String { (streamPath as NSString).lastPathComponent }
+}
+
+struct SubmitSyncForceFailedItem: Codable, Identifiable, Hashable {
+    let depotFile: String
+    let reason: String
+    var id: String { depotFile }
+}
+
+struct SubmitSyncForceResult: Codable {
+    let success: Bool
+    let succeeded: [String]
+    let failed: [SubmitSyncForceFailedItem]
+    let updated_count: Int
+    let backup_dir: String?
+    let message: String?
+    let error: String?
+}
+
 struct SubmitCheckJob: Codable, Identifiable, Equatable {
     let check_name: String
     let jenkins_job: String
@@ -200,6 +231,7 @@ private struct SubmitStreamEnvelope: Decodable {
     let success: Bool?
     let submitted_cl: String?
     let updated_count: Int?
+    let conflict_files: [SubmitSyncConflictItem]?
 }
 
 // MARK: - 独立提交日志与检查面板状态
@@ -217,6 +249,9 @@ final class SubmitLogStore: ObservableObject {
     @Published var consistencyDiffs: [String] = []
     @Published var lastSuccess: Bool? = nil
     @Published var lastMessage: String? = nil
+    @Published var syncConflicts: [SubmitSyncConflictItem] = []
+    @Published var syncUpdatedCount: Int = 0
+    @Published var hasCompletedSync: Bool = false
 
     private static let maxLines = 400
 
@@ -232,6 +267,26 @@ final class SubmitLogStore: ObservableObject {
         lastSuccess = nil
         lastMessage = nil
         logs = [SubmitLogEntry(level: "INFO", message: initialMessage, ts: Self.nowString())]
+    }
+
+    func beginSyncRun(initialMessage: String) {
+        syncConflicts = []
+        syncUpdatedCount = 0
+        hasCompletedSync = false
+        beginRun(initialMessage: initialMessage)
+    }
+
+    func removeSyncConflicts(_ depotFiles: Set<String>) {
+        guard !depotFiles.isEmpty else { return }
+        let lowered = Set(depotFiles.map { $0.lowercased() })
+        syncConflicts.removeAll { lowered.contains($0.depotFile.lowercased()) || lowered.contains($0.id.lowercased()) }
+    }
+
+    func markSyncConflictFailed(depotFile: String, reason: String) {
+        let low = depotFile.lowercased()
+        if let idx = syncConflicts.firstIndex(where: { $0.depotFile.lowercased() == low || $0.id.lowercased() == low }) {
+            syncConflicts[idx].reason = reason
+        }
     }
 
     func appendLog(level: String, message: String, ts: String? = nil) {
@@ -274,6 +329,9 @@ final class SubmitLogStore: ObservableObject {
             if let st = env.task_status, st != "queued" { queueText = "" }
         case "consistency_diff":
             consistencyDiffs = env.diffs ?? []
+        case "sync_conflicts":
+            if let cf = env.conflict_files { syncConflicts = cf }
+            if let uc = env.updated_count { syncUpdatedCount = uc }
         case "result":
             isRunning = false
             canCancel = false
@@ -281,6 +339,11 @@ final class SubmitLogStore: ObservableObject {
             lastSuccess = env.success
             lastMessage = env.message
             queueText = ""
+            if let cf = env.conflict_files { syncConflicts = cf }
+            if let uc = env.updated_count {
+                syncUpdatedCount = uc
+                hasCompletedSync = true
+            }
         default:
             break
         }

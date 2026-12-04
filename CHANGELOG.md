@@ -1,5 +1,20 @@
 # XYY_Mac_Helper Changelog
 
+## v2.16.0 - 2026-12-04 - 原生 PSP 服务器版本工具、原生 QA 御令台、提交工具拉新重构与全局 HIG 悬浮体验
+
+- **原生 PSP 服务器版本工具（`Resources/psp/xyy_psp.py` / `Sources/PspClient.swift` / `Sources/Views/PspView.swift`，`⌘6` + 独立置顶窗）**：
+  - 摆脱 CrossOver/Wine，纯 Python 标准库封装 macOS 原生 OpenSSH `ControlMaster` 复用连接与 `SSH_ASKPASS` 安全鉴权，运行时动态读取工作区 `Server.xml` / `Command.xml` / `ButtonCfg.xml` / `ResPathCfg.xml` / `OtherCfg.xml` / `PspCfg.xml` / `version.cnf`。
+  - 覆盖选服锁服、服务启停与暴力启停、纯 Python 地形 `split → combine` 合并、结构校验、MD5（含 XML `time_stamp` 去噪）增量 `tar.gz` 上传热更/重启、版本更新（Trunk/Branch/Res 分类、不删档/删档/自动上传/热更新）、角色存档拷贝粘贴、服时间调整、日志备份、清库、动态命令按钮与自定义 Shell 终端（全部高危操作带二次确认与本地审计日志）。
+- **原生 QA 御令台 QAGM（`Sources/QagmClient.swift` / `Sources/Views/QagmView.swift` / `Sources/Views/QagmInspectorsView.swift`，`⌘5` + 独立置顶窗）**：
+  - 无代理直连本地 Unity `Summer.QAGM`（自动探查 `bridge.json` 与 `8790–8799`）并动态识别工作区共享库（ShareServer），实现 GM 指令、战斗调试（含 `/battle/state`）、NPC/GOAP、任务 600ms 实时轮询与真实完成、传送书签、800ms 实体监控与 Verb 日志、账号时间与 Wwise 静音 7 大模块。
+  - `Info.plist` 补齐 `NSLocalNetworkUsageDescription` 本地网络权限声明，并针对 macOS 本地网络拦截提供清晰提示与一键跳转系统设置。
+- **提交工具拉新与 TAPD 体验修复（`Resources/submit/xyy_submit.py` / `Sources/SubmitTool.swift` / `Sources/Views/SubmitView.swift`）**：
+  - 「同步更新」升级为分路径无超时流式拉新，结构化解析本地修改/可写/已检出冲突文件供二次勾选；新增 `sync-force-files` 精准单文件 Force Get（支持**直接覆盖不备份**与**备份并覆盖**双选项，自动保护已检出文件）及「保留修改并移入 CL」。
+  - 修复详情区 `Pending CL` / NPC / 任务列表使用 `.listStyle(.sidebar)` 导致的深灰底色问题。
+  - 「关联 TAPD」由追加拼接改为直接替换当前 CL 描述，防止重复关联堆叠多条记录。
+- **全应用 Apple macOS HIG 悬浮反馈体系（`Sources/Views/Design.swift` / `Sources/App.swift` / 全视图）**：
+  - 新增 `HIGPushButtonStyle`、`HIGProminentButtonStyle`、`HIGIconButtonStyle`、`.higHoverRow` 与 `.higHoverCard`，升级 `HIGSegmentBar`、`DangerButton`、`MiniButton` 与 `HIGSearchField`，让全工作台所有按钮、侧栏、列表行与卡片具备自适应浅/深色的克制悬浮与按压反馈。
+
 ## v2.14.1 - 2026-12-03 - Mac 适配 6 模块分组管理与公开仓库发布脱敏
 
 - **「Mac 适配」分页重构（`Sources/FilePatcher.swift` / `Sources/Views/SettingsWindow.swift`）**：

@@ -186,7 +186,7 @@ private struct TapdWidgetContent: View {
                             .foregroundStyle(store.config.always_on_top ? Color.accentColor : .secondary)
                             .frame(width: 24, height: 22)
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(HIGIconButtonStyle())
                     .help(store.config.always_on_top ? "取消窗口置顶" : "窗口置顶")
 
                     Button {
@@ -200,7 +200,7 @@ private struct TapdWidgetContent: View {
                                 .frame(width: 24, height: 22)
                         }
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(HIGIconButtonStyle())
                     .disabled(store.isRefreshing)
                     .help("立即刷新 TAPD 单子")
 
@@ -213,7 +213,7 @@ private struct TapdWidgetContent: View {
                             .foregroundStyle(showSettings ? Color.accentColor : .secondary)
                             .frame(width: 24, height: 22)
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(HIGIconButtonStyle())
                     .help("看板设置与 MCP 授权")
 
                     Button {
@@ -225,7 +225,7 @@ private struct TapdWidgetContent: View {
                             .font(.system(size: 11, weight: .medium))
                             .frame(width: 24, height: 22)
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(HIGIconButtonStyle())
                     .help(store.config.collapsed ? "展开看板" : "折叠看板")
                 }
                 .padding(.horizontal, 12)
@@ -334,7 +334,7 @@ private struct TapdWidgetContent: View {
                         store.startLogin()
                     }
                     .controlSize(.small)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(HIGProminentButtonStyle())
                 }
             }
 
@@ -415,7 +415,7 @@ private struct TapdWidgetContent: View {
                     showSettings = false
                 }
                 .controlSize(.small)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HIGProminentButtonStyle())
             }
         }
         .padding(12)
@@ -440,7 +440,7 @@ private struct TapdWidgetContent: View {
                     Button("MCP 授权登录") {
                         store.startLogin()
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(HIGProminentButtonStyle())
                     .controlSize(.regular)
                 }
             }
@@ -596,7 +596,7 @@ private struct TapdItemCard: View {
                             .font(.system(size: 10.5))
                     }
                     .controlSize(.mini)
-                    .buttonStyle(.bordered)
+                    .buttonStyle(HIGPushButtonStyle())
                     .help("复制 P4 提交关联文本")
 
                     if item.isActive {
@@ -611,7 +611,7 @@ private struct TapdItemCard: View {
                             }
                         }
                         .controlSize(.mini)
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(HIGProminentButtonStyle())
                         .tint(item.isStarted ? .green : .blue)
                         .disabled(isBusy)
                         .help(item.isStarted ? "标记为已完成/已实现/已解决" : "标记为开始处理")
@@ -657,15 +657,12 @@ private struct TapdItemCard: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
         }
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(tier == 0 ? Color.red.opacity(0.06) : Theme.cardBackground)
+        .higHoverCard(
+            cornerRadius: 8,
+            baseFill: tier == 0 ? Color.red.opacity(0.06) : Theme.cardBackground,
+            baseBorder: tier == 0 ? Color.red.opacity(0.32) : Theme.border
         )
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(tier == 0 ? Color.red.opacity(0.32) : Theme.border, lineWidth: 1)
-        )
     }
 }
 
@@ -686,7 +683,7 @@ struct TapdPickerPopover: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 6) {
-                Text("关联 TAPD 单子到 CL 描述")
+                Text("关联 TAPD 单子（替换当前 CL 描述）")
                     .font(.system(size: 12, weight: .semibold))
                 Spacer()
                 Button {
@@ -699,7 +696,7 @@ struct TapdPickerPopover: View {
                             .font(.system(size: 11))
                     }
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(HIGIconButtonStyle())
                 .disabled(store.isRefreshing || !store.isAuthorized)
 
                 Button("打开看板") {
@@ -729,7 +726,7 @@ struct TapdPickerPopover: View {
                     } else {
                         Button("MCP 授权登录") { store.startLogin() }
                             .controlSize(.small)
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(HIGProminentButtonStyle())
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 120)
@@ -776,8 +773,7 @@ struct TapdPickerPopover: View {
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 6)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.cardBackground))
-                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.border, lineWidth: 1))
+                                .higHoverCard(cornerRadius: 6)
                             }
                             .buttonStyle(.plain)
                         }

@@ -49,6 +49,13 @@ enum Theme {
     static var border: Color { Color.primary.opacity(0.09) }
     static var borderStrong: Color { Color.primary.opacity(0.16) }
 
+    /// macOS HIG 统一悬浮与按压反馈色（自适应浅/深色模式）
+    static var hoverFill: Color { Color.primary.opacity(0.055) }
+    static var hoverFillStrong: Color { Color.primary.opacity(0.095) }
+    static var pressFill: Color { Color.primary.opacity(0.13) }
+    static var hoverBorder: Color { Color.primary.opacity(0.24) }
+    static let hoverAnimation: Animation = .easeOut(duration: 0.12)
+
     static func statusColor(_ on: Bool) -> Color { on ? .green : Color.secondary }
 
     static let mono = Font.system(size: 11, design: .monospaced)
@@ -207,6 +214,306 @@ struct ConsoleView: View {
     }
 }
 
+// MARK: - macOS HIG 全局悬浮反馈体系（按钮 / 图标 / 列表行 / 卡片）
+
+struct HIGPushButtonStyle: ButtonStyle {
+    @Environment(\.controlSize) private var controlSize
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        HIGPushButtonBody(
+            configuration: configuration,
+            controlSize: controlSize,
+            isEnabled: isEnabled
+        )
+    }
+}
+
+private struct HIGPushButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let controlSize: ControlSize
+    let isEnabled: Bool
+    @State private var hovering = false
+
+    private var fontSize: CGFloat {
+        switch controlSize {
+        case .mini: return 10.5
+        case .small: return 11.5
+        case .large: return 13
+        default: return 12
+        }
+    }
+
+    private var hPad: CGFloat {
+        switch controlSize {
+        case .mini: return 7
+        case .small: return 9
+        case .large: return 14
+        default: return 11
+        }
+    }
+
+    private var vPad: CGFloat {
+        switch controlSize {
+        case .mini: return 2.5
+        case .small: return 3.5
+        case .large: return 7
+        default: return 5
+        }
+    }
+
+    private var radius: CGFloat {
+        switch controlSize {
+        case .mini: return 5
+        case .small: return 6
+        case .large: return 8
+        default: return 6.5
+        }
+    }
+
+    var body: some View {
+        let isDestructive = configuration.role == .destructive
+        let activeHover = hovering && isEnabled
+        let activePress = configuration.isPressed && isEnabled
+
+        configuration.label
+            .font(.system(size: fontSize, weight: .medium))
+            .foregroundStyle(isDestructive ? Color.red : Color.primary)
+            .padding(.horizontal, hPad)
+            .padding(.vertical, vPad)
+            .background(
+                ZStack {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(isDestructive ? Color.red.opacity(0.08) : Theme.cardBackground)
+                    if activePress {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(isDestructive ? Color.red.opacity(0.14) : Theme.pressFill)
+                    } else if activeHover {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(isDestructive ? Color.red.opacity(0.08) : Theme.hoverFill)
+                    }
+                }
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(
+                        isDestructive
+                            ? Color.red.opacity(activeHover ? 0.55 : 0.32)
+                            : (activeHover ? Theme.hoverBorder : Theme.borderStrong),
+                        lineWidth: 1
+                    )
+            )
+            .shadow(color: Color.black.opacity(isEnabled ? 0.045 : 0), radius: 0.7, x: 0, y: 0.5)
+            .opacity(isEnabled ? 1 : 0.45)
+            .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .animation(Theme.hoverAnimation, value: activeHover)
+            .animation(Theme.hoverAnimation, value: activePress)
+            .onHover { hovering = $0 }
+    }
+}
+
+struct HIGProminentButtonStyle: ButtonStyle {
+    @Environment(\.controlSize) private var controlSize
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        HIGProminentButtonBody(
+            configuration: configuration,
+            controlSize: controlSize,
+            isEnabled: isEnabled
+        )
+    }
+}
+
+private struct HIGProminentButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let controlSize: ControlSize
+    let isEnabled: Bool
+    @State private var hovering = false
+
+    private var fontSize: CGFloat {
+        switch controlSize {
+        case .mini: return 10.5
+        case .small: return 11.5
+        case .large: return 13
+        default: return 12
+        }
+    }
+
+    private var hPad: CGFloat {
+        switch controlSize {
+        case .mini: return 8
+        case .small: return 10
+        case .large: return 16
+        default: return 12
+        }
+    }
+
+    private var vPad: CGFloat {
+        switch controlSize {
+        case .mini: return 2.5
+        case .small: return 4
+        case .large: return 7
+        default: return 5
+        }
+    }
+
+    private var radius: CGFloat {
+        switch controlSize {
+        case .mini: return 5
+        case .small: return 6
+        case .large: return 8
+        default: return 6.5
+        }
+    }
+
+    var body: some View {
+        let activeHover = hovering && isEnabled
+        let activePress = configuration.isPressed && isEnabled
+
+        configuration.label
+            .font(.system(size: fontSize, weight: .semibold))
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, hPad)
+            .padding(.vertical, vPad)
+            .background(
+                ZStack {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(.tint)
+                    if activePress {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(Color.black.opacity(0.16))
+                    } else if activeHover {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(Color.white.opacity(0.14))
+                    }
+                }
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(Color.white.opacity(activeHover ? 0.28 : 0.12), lineWidth: 0.75)
+            )
+            .shadow(color: Color.black.opacity(activeHover ? 0.14 : 0.08), radius: activeHover ? 2 : 1, x: 0, y: 1)
+            .opacity(isEnabled ? 1 : 0.42)
+            .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .animation(Theme.hoverAnimation, value: activeHover)
+            .animation(Theme.hoverAnimation, value: activePress)
+            .onHover { hovering = $0 }
+    }
+}
+
+struct HIGIconButtonStyle: ButtonStyle {
+    var cornerRadius: CGFloat = Theme.Metric.controlRadius
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        HIGIconButtonBody(
+            configuration: configuration,
+            cornerRadius: cornerRadius,
+            isEnabled: isEnabled
+        )
+    }
+}
+
+private struct HIGIconButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let cornerRadius: CGFloat
+    let isEnabled: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        let activeHover = hovering && isEnabled
+        let activePress = configuration.isPressed && isEnabled
+
+        configuration.label
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(activePress ? Theme.pressFill : (activeHover ? Theme.hoverFillStrong : Color.clear))
+            )
+            .foregroundStyle(activeHover ? Color.primary : Color.secondary)
+            .opacity(isEnabled ? 1 : 0.4)
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .animation(Theme.hoverAnimation, value: activeHover)
+            .animation(Theme.hoverAnimation, value: activePress)
+            .onHover { hovering = $0 }
+    }
+}
+
+private struct HIGHoverRowModifier: ViewModifier {
+    let selected: Bool
+    let cornerRadius: CGFloat
+    let paintSelected: Bool
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        let fill: Color = {
+            if selected {
+                return paintSelected
+                    ? Color.accentColor.opacity(hovering ? 0.15 : 0.09)
+                    : Color.clear
+            }
+            return hovering ? Theme.hoverFill : Color.clear
+        }()
+
+        content
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(fill)
+            )
+            .contentShape(Rectangle())
+            .animation(Theme.hoverAnimation, value: hovering)
+            .onHover { hovering = $0 }
+    }
+}
+
+private struct HIGHoverCardModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let baseFill: Color
+    let baseBorder: Color
+    let selected: Bool
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                ZStack {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(selected ? Color.accentColor.opacity(0.12) : baseFill)
+                    if hovering {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(Theme.hoverFill)
+                    }
+                }
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(hovering ? Theme.hoverBorder : baseBorder, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .animation(Theme.hoverAnimation, value: hovering)
+            .onHover { hovering = $0 }
+    }
+}
+
+extension View {
+    /// 列表行 / 可点击条目的 macOS HIG 悬浮反馈（`paintSelected = false` 用于原生 `List` 避免覆盖系统蓝选态）
+    func higHoverRow(selected: Bool = false, cornerRadius: CGFloat = 0, paintSelected: Bool = false) -> some View {
+        modifier(HIGHoverRowModifier(selected: selected, cornerRadius: cornerRadius, paintSelected: paintSelected))
+    }
+
+    /// 可点击卡片 / 书签条目的 macOS HIG 悬浮反馈
+    func higHoverCard(
+        cornerRadius: CGFloat = Theme.Metric.innerRadius,
+        baseFill: Color = Theme.cardBackground,
+        baseBorder: Color = Theme.border,
+        selected: Bool = false
+    ) -> some View {
+        modifier(HIGHoverCardModifier(cornerRadius: cornerRadius, baseFill: baseFill, baseBorder: baseBorder, selected: selected))
+    }
+}
+
 // MARK: - 图标按钮（卡片头部用）
 
 struct MiniButton: View {
@@ -218,10 +525,9 @@ struct MiniButton: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 11, weight: .medium))
-                .frame(width: 22, height: 20)
+                .frame(width: 20, height: 18)
         }
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
+        .buttonStyle(HIGIconButtonStyle())
         .help(help)
     }
 }
@@ -234,7 +540,10 @@ struct DangerButton: View {
     var enabled: Bool = true
     var action: () -> Void
 
+    @State private var hovering = false
+
     var body: some View {
+        let activeHover = hovering && enabled
         Button(action: action) {
             HStack(spacing: 4) {
                 if let systemImage { Image(systemName: systemImage).font(.system(size: 10, weight: .semibold)) }
@@ -247,14 +556,17 @@ struct DangerButton: View {
         .foregroundStyle(enabled ? Color.red : Color.secondary)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.red.opacity(enabled ? 0.10 : 0.04))
+                .fill(Color.red.opacity(enabled ? (activeHover ? 0.18 : 0.10) : 0.04))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(Color.red.opacity(enabled ? 0.35 : 0.12), lineWidth: 1)
+                .strokeBorder(Color.red.opacity(enabled ? (activeHover ? 0.58 : 0.35) : 0.12), lineWidth: 1)
         )
+        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.6)
+        .animation(Theme.hoverAnimation, value: activeHover)
+        .onHover { hovering = $0 }
     }
 }
 
@@ -360,10 +672,13 @@ struct HIGSegmentBar<Item: Identifiable & Hashable>: View {
     let title: (Item) -> String
     var badge: ((Item) -> Int?)? = nil
 
+    @State private var hoveredItem: Item? = nil
+
     var body: some View {
         HStack(spacing: 2) {
             ForEach(items) { item in
                 let active = selection == item
+                let hovered = hoveredItem == item
                 let count = badge?(item)
                 Button {
                     selection = item
@@ -385,12 +700,27 @@ struct HIGSegmentBar<Item: Identifiable & Hashable>: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(
-                        RoundedRectangle(cornerRadius: Theme.Metric.controlRadius, style: .continuous)
-                            .fill(active ? Color.accentColor : Color.clear)
+                        ZStack {
+                            RoundedRectangle(cornerRadius: Theme.Metric.controlRadius, style: .continuous)
+                                .fill(active ? Color.accentColor : (hovered ? Theme.hoverFill : Color.clear))
+                            if active && hovered {
+                                RoundedRectangle(cornerRadius: Theme.Metric.controlRadius, style: .continuous)
+                                    .fill(Color.white.opacity(0.12))
+                            }
+                        }
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: Theme.Metric.controlRadius, style: .continuous))
+                    .animation(Theme.hoverAnimation, value: hovered)
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
+                .onHover { isOver in
+                    if isOver {
+                        hoveredItem = item
+                    } else if hoveredItem == item {
+                        hoveredItem = nil
+                    }
+                }
             }
         }
         .padding(2)
@@ -410,6 +740,8 @@ struct HIGSearchField: View {
     let prompt: String
     @Binding var text: String
 
+    @State private var hovering = false
+
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
@@ -424,9 +756,8 @@ struct HIGSearchField: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(HIGIconButtonStyle(cornerRadius: 10))
             }
         }
         .padding(.horizontal, 8)
@@ -437,8 +768,10 @@ struct HIGSearchField: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: Theme.Metric.innerRadius, style: .continuous)
-                .strokeBorder(Theme.borderStrong, lineWidth: 1)
+                .strokeBorder(hovering ? Theme.hoverBorder : Theme.borderStrong, lineWidth: 1)
         )
+        .animation(Theme.hoverAnimation, value: hovering)
+        .onHover { hovering = $0 }
     }
 }
 

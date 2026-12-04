@@ -63,7 +63,7 @@ struct RenderAdaptPageView: View {
                                 .font(.system(size: 11))
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(HIGProminentButtonStyle())
                     .controlSize(.small)
                     .fixedSize()
                     .disabled(!pending || state.unityProjectPath.isEmpty || state.busy.contains(.apply))
@@ -186,11 +186,7 @@ struct SettingsWindow: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .contentShape(Rectangle())
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(section == s ? Color.accentColor.opacity(0.15) : .clear)
-                    )
+                    .higHoverRow(selected: section == s, cornerRadius: 6, paintSelected: true)
                     .foregroundStyle(section == s ? Color.accentColor : Color.primary)
                 }
                 .buttonStyle(.plain)
@@ -637,7 +633,7 @@ struct InjectSettings: View {
                 }
                 .padding(.horizontal, Theme.Metric.cardPad)
                 .padding(.vertical, 10)
-                .contentShape(Rectangle())
+                .higHoverRow()
             }
             .buttonStyle(.plain)
 
@@ -716,7 +712,7 @@ struct InjectSettings: View {
                 }
                 .padding(.horizontal, Theme.Metric.cardPad)
                 .padding(.vertical, 10)
-                .contentShape(Rectangle())
+                .higHoverRow()
             }
             .buttonStyle(.plain)
 
@@ -1034,7 +1030,7 @@ struct AboutSettings: View {
             ProgressView().controlSize(.small)
         case .available(let v, let url):
             Button("更新到 v\(v)") { state.downloadAndInstallUpdate(version: v, url: url) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HIGProminentButtonStyle())
                 .disabled(Updater.isAppTranslocated())
         case .upToDate:
             HStack(spacing: 6) {

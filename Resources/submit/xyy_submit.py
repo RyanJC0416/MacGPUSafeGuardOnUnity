@@ -25,7 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 
 SUBMIT_TOOL_TAG = "[Submit By SubmitTool]"
@@ -348,7 +348,7 @@ class P4Runner:
         self,
         args: list[str],
         arg_file_lines: Optional[list[str]] = None,
-        timeout: int = 60,
+        timeout: Optional[int] = 60,
         allow_fail: bool = False,
     ) -> list[dict[str, Any]]:
         tmp_path: Optional[str] = None
@@ -409,6 +409,60 @@ class P4Runner:
                 except OSError:
                     pass
 
+    def run_json_stream(
+        self,
+        args: list[str],
+        arg_file_lines: Optional[list[str]] = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Stream `p4 -Mj -ztag` records line-by-line with no wall-clock timeout."""
+        tmp_path: Optional[str] = None
+        proc: Optional[subprocess.Popen[bytes]] = None
+        try:
+            cmd = self._base_cmd(json_mode=True, ztag=True)
+            if arg_file_lines is not None:
+                fd, tmp_path = tempfile.mkstemp(prefix="xyy_p4_args_", suffix=".txt")
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+                    for item in arg_file_lines:
+                        f.write(item + "\n")
+                cmd.extend(["-x", tmp_path])
+            cmd.extend(args)
+
+            proc = subprocess.Popen(
+                cmd,
+                cwd=self.workspace if os.path.isdir(self.workspace) else None,
+                env=self.env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            assert proc.stdout is not None
+            for raw_bytes in proc.stdout:
+                s = raw_bytes.decode("utf-8", errors="replace").strip()
+                if not s:
+                    continue
+                if s.startswith("{"):
+                    try:
+                        obj = json.loads(s)
+                        if isinstance(obj, dict):
+                            yield obj
+                            continue
+                    except Exception:
+                        pass
+                yield {"data": s, "severity": 3}
+            proc.wait()
+        finally:
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
     def run_text(
         self,
         args: list[str],
@@ -450,7 +504,13 @@ class P4Runner:
                 except OSError:
                     pass
 
-    def run_batched_json(self, prefix_args: list[str], items: list[str], allow_fail: bool = False) -> list[dict[str, Any]]:
+    def run_batched_json(
+        self,
+        prefix_args: list[str],
+        items: list[str],
+        allow_fail: bool = False,
+        timeout: Optional[int] = 60,
+    ) -> list[dict[str, Any]]:
         if not items:
             return []
         all_recs: list[dict[str, Any]] = []
@@ -459,13 +519,13 @@ class P4Runner:
         for item in items:
             item_b = len(item.encode("utf-8")) + 1
             if chunk and (len(chunk) >= CHUNK_SIZE or chunk_bytes + item_b > MAX_ARG_BYTES):
-                all_recs.extend(self.run_json(prefix_args, arg_file_lines=chunk, allow_fail=allow_fail))
+                all_recs.extend(self.run_json(prefix_args, arg_file_lines=chunk, timeout=timeout, allow_fail=allow_fail))
                 chunk = []
                 chunk_bytes = 0
             chunk.append(item)
             chunk_bytes += item_b
         if chunk:
-            all_recs.extend(self.run_json(prefix_args, arg_file_lines=chunk, allow_fail=allow_fail))
+            all_recs.extend(self.run_json(prefix_args, arg_file_lines=chunk, timeout=timeout, allow_fail=allow_fail))
         return all_recs
 
     def get_info(self) -> dict[str, Any]:
@@ -1483,6 +1543,138 @@ def expand_preset_paths(client_root: str, workspace_root: str, include_paths: li
     return expanded
 
 
+def _escape_p4_wildcards(path: str) -> str:
+    """Escape Perforce wildcard characters in literal file paths."""
+    return (
+        (path or "")
+        .replace("%", "%25")
+        .replace("#", "%23")
+        .replace("@", "%40")
+        .replace("*", "%2A")
+    )
+
+
+def _strip_p4_rev(path: str) -> str:
+    return re.sub(r"#(?:\d+|none|head)$", "", (path or "").strip(), flags=re.IGNORECASE)
+
+
+def _build_opened_map(p4: P4Runner) -> dict[str, dict[str, str]]:
+    recs = p4.run_json(["opened"], allow_fail=True)
+    opened: dict[str, dict[str, str]] = {}
+    for r in recs:
+        dp = str(r.get("depotFile") or "").strip()
+        if not dp:
+            continue
+        entry = {
+            "depotFile": dp,
+            "clientFile": str(r.get("clientFile") or "").strip(),
+            "action": str(r.get("action") or "opened").strip(),
+            "change": str(r.get("change") or "default").strip(),
+        }
+        opened[dp] = entry
+        opened[dp.lower()] = entry
+    return opened
+
+
+def _friendly_sync_reason(detail: str, is_opened: bool, opened_action: str, opened_cl: str) -> str:
+    low = (detail or "").lower()
+    if is_opened:
+        cl_label = "default" if opened_cl == "default" or not opened_cl else f"#{opened_cl}"
+        act_label = f"（{opened_action}）" if opened_action else ""
+        return f"已在 CL {cl_label} 检出{act_label}"
+    if "can't update modified file" in low:
+        return "本地已修改（未检出）"
+    if "can't clobber writable file" in low:
+        return "可写文件冲突"
+    if "is opened" in low:
+        return "已在工作区检出"
+    if "must resolve" in low:
+        return "需要 Resolve 合并"
+    return detail.strip() or "同步冲突"
+
+
+def parse_sync_warning_record(
+    raw_msg: str,
+    client_root: str,
+    stream_root: str,
+    opened_map: Optional[dict[str, dict[str, str]]] = None,
+) -> Optional[dict[str, Any]]:
+    msg = (raw_msg or "").strip()
+    if not msg:
+        return None
+    low = msg.lower()
+    if (
+        "file(s) up-to-date" in low
+        or "up-to-date." in low
+        or "not in client view" in low
+        or "no such file(s)" in low
+    ):
+        return None
+
+    depot_file = ""
+    client_file = ""
+    rev = ""
+    detail = msg
+
+    m1 = re.match(
+        r"^(//.+?)(?:#(\d+|none))?\s+-\s+(can't (?:update modified|clobber writable) file)\s+(.+)$",
+        msg,
+        re.IGNORECASE,
+    )
+    if m1:
+        depot_file = m1.group(1).strip()
+        rev = (m1.group(2) or "").strip()
+        detail = m1.group(3).strip()
+        client_file = m1.group(4).strip()
+    else:
+        m2 = re.match(r"^(//.+?)(?:#(\d+|none))?\s+-\s+(.+)$", msg)
+        if m2:
+            depot_file = m2.group(1).strip()
+            rev = (m2.group(2) or "").strip()
+            detail = m2.group(3).strip()
+        else:
+            m3 = re.match(r"^Can't clobber writable file\s+(.+)$", msg, re.IGNORECASE)
+            if m3:
+                client_file = _strip_p4_rev(m3.group(1).strip())
+                detail = "can't clobber writable file"
+
+    if not depot_file and not client_file:
+        return None
+
+    om = opened_map or {}
+    opened_info = om.get(depot_file) or om.get(depot_file.lower()) or {}
+    is_opened = bool(opened_info) or ("is opened" in detail.lower())
+    opened_action = str(opened_info.get("action") or "")
+    opened_cl = str(opened_info.get("change") or "")
+
+    stream_path = to_stream_relative(depot_file, stream_root) if depot_file else ""
+    if not client_file and stream_path.startswith("/") and client_root:
+        cand = os.path.join(client_root, stream_path.lstrip("/"))
+        if os.path.exists(cand):
+            client_file = cand
+    if not stream_path and client_file and client_root:
+        norm_root = os.path.normpath(client_root)
+        norm_cf = os.path.normpath(client_file)
+        if norm_cf.startswith(norm_root + os.sep):
+            rel = norm_cf[len(norm_root) :].replace(os.sep, "/")
+            stream_path = rel
+            if stream_root and not depot_file:
+                depot_file = stream_root.rstrip("/") + rel
+
+    reason = _friendly_sync_reason(detail, is_opened, opened_action, opened_cl)
+    return {
+        "depotFile": depot_file,
+        "streamPath": stream_path or depot_file or client_file,
+        "clientFile": client_file,
+        "rev": rev,
+        "reason": reason,
+        "raw_message": msg,
+        "is_opened": is_opened,
+        "opened_action": opened_action,
+        "opened_cl": opened_cl,
+    }
+
+
 def cmd_reconcile_preview(
     p4: P4Runner,
     preset_name: Optional[str],
@@ -1539,20 +1731,24 @@ def cmd_reconcile_apply(
     if target_cl == "new":
         actual_cl = cmd_create_cl(p4, new_desc or "[Pending CL] Reconciled changes")["cl"]
 
-    by_action: dict[str, list[str]] = {"add": [], "edit": [], "delete": []}
+    by_action: dict[str, list[str]] = {"add": [], "edit": [], "delete": [], "reopen": []}
     for fi in files:
         act = str(fi.get("action", "edit")).lower()
         target_path = fi.get("clientFile") or fi.get("depotFile") or ""
+        if act == "reopen":
+            target_path = fi.get("depotFile") or fi.get("clientFile") or ""
         if not target_path:
             continue
-        if act in ("add", "branch"):
+        if act == "reopen":
+            by_action["reopen"].append(target_path)
+        elif act in ("add", "branch"):
             by_action["add"].append(target_path)
         elif act == "delete":
             by_action["delete"].append(target_path)
         else:
             by_action["edit"].append(target_path)
 
-    # For add, run `p4 add -f -c <cl>`; for edit/delete, pass exact paths
+    # For add, run `p4 add -f -c <cl>`; for edit/delete/reopen, pass exact paths
     count = 0
     if by_action["add"]:
         p4.run_batched_json(["add", "-f", "-c", actual_cl], by_action["add"])
@@ -1563,6 +1759,9 @@ def cmd_reconcile_apply(
     if by_action["delete"]:
         p4.run_batched_json(["delete", "-c", actual_cl], by_action["delete"])
         count += len(by_action["delete"])
+    if by_action["reopen"]:
+        p4.run_batched_json(["reopen", "-c", actual_cl], [_escape_p4_wildcards(p) for p in by_action["reopen"]])
+        count += len(by_action["reopen"])
 
     return {"success": True, "cl": actual_cl, "count": count, "message": f"已将 {count} 个变更文件检入 CL {actual_cl}"}
 
@@ -1576,6 +1775,7 @@ def cmd_sync_paths(
 ) -> dict[str, Any]:
     info = p4.get_info()
     client_root = str(info.get("clientRoot") or p4.workspace)
+    stream_root = p4.resolve_stream_root(str(info.get("clientStream") or ""))
     presets = load_reconcile_presets(client_root)
     inc_paths = custom_paths
     if inc_paths is None and preset_name:
@@ -1588,31 +1788,223 @@ def cmd_sync_paths(
     emitter.log("INFO", f"开始同步拉新（范围 {len(sync_targets)} 条，force={force}）...")
 
     args = ["sync", "-f"] if force else ["sync"]
-    recs = p4.run_batched_json(args, sync_targets, allow_fail=True)
     updated: list[str] = []
     warnings: list[str] = []
-    for r in recs:
-        if r.get("depotFile"):
-            dp = r["depotFile"]
-            act = r.get("action", "")
-            rev = r.get("rev", "")
-            updated.append(f"{dp}#{rev} ({act})")
-        elif r.get("data"):
-            msg = str(r["data"]).strip()
-            if msg and "up-to-date" not in msg.lower():
+    raw_warning_msgs: list[str] = []
+
+    norm_root = os.path.normpath(client_root).rstrip("/")
+    total = len(sync_targets)
+    for idx, target in enumerate(sync_targets, 1):
+        short_target = target[len(norm_root) + 1 :] if norm_root and target.startswith(norm_root + "/") else target
+        emitter.log("INFO", f"[{idx}/{total}] 拉新 {short_target}…")
+        for r in p4.run_json_stream(args + [target]):
+            if r.get("depotFile"):
+                dp = r["depotFile"]
+                act = r.get("action", "")
+                rev = r.get("rev", "")
+                updated.append(f"{dp}#{rev} ({act})")
+            elif r.get("data"):
+                msg = str(r["data"]).strip()
+                low = msg.lower()
+                if not msg or "up-to-date" in low or "not in client view" in low:
+                    continue
                 warnings.append(msg)
+                raw_warning_msgs.append(msg)
                 emitter.log("WARN", msg)
 
+    conflict_files: list[dict[str, Any]] = []
+    if raw_warning_msgs:
+        opened_map = _build_opened_map(p4)
+        seen_keys: set[str] = set()
+        for raw_msg in raw_warning_msgs:
+            parsed = parse_sync_warning_record(raw_msg, client_root, stream_root, opened_map)
+            if not parsed:
+                continue
+            key = (parsed.get("depotFile") or parsed.get("clientFile") or "").lower()
+            if not key or key in seen_keys:
+                continue
+            seen_keys.add(key)
+            conflict_files.append(parsed)
+        conflict_files.sort(key=lambda item: (0 if item.get("is_opened") else 1, str(item.get("streamPath") or "").lower()))
+
+    emitter.emit("sync_conflicts", conflict_files=conflict_files, updated_count=len(updated))
+
     msg = f"同步完成：更新 {len(updated)} 个文件"
-    if warnings:
+    if conflict_files:
+        msg += f"，发现 {len(conflict_files)} 个冲突文件（可在上方勾选后执行 Force Get 或移入 CL）"
+    elif warnings:
         msg += f"，跳过/警告 {len(warnings)} 条"
-    emitter.log("OK" if not warnings else "WARN", msg)
+    emitter.log("OK" if not warnings and not conflict_files else "WARN", msg)
     res = {
         "success": True,
         "updated_count": len(updated),
         "updated_sample": updated[:50],
         "warnings": warnings,
+        "conflict_files": conflict_files,
         "message": msg,
+    }
+    emitter.emit("result", **res)
+    return res
+
+
+def cmd_sync_force_files(
+    p4: P4Runner,
+    files: list[Any],
+    do_backup: bool,
+    emitter: EventEmitter,
+) -> dict[str, Any]:
+    if not files:
+        return {
+            "success": False,
+            "succeeded": [],
+            "failed": [],
+            "updated_count": 0,
+            "backup_dir": "",
+            "message": "未选中任何冲突文件",
+        }
+
+    info = p4.get_info()
+    client_root = str(info.get("clientRoot") or p4.workspace)
+    stream_root = p4.resolve_stream_root(str(info.get("clientStream") or ""))
+    opened_map = _build_opened_map(p4)
+
+    emitter.emit("state", phase="syncing", can_cancel=False)
+
+    normalized: list[dict[str, str]] = []
+    seen_req: set[str] = set()
+    for raw in files:
+        if isinstance(raw, str):
+            dp = _strip_p4_rev(raw)
+            cf = ""
+        elif isinstance(raw, dict):
+            dp = _strip_p4_rev(str(raw.get("depotFile") or ""))
+            cf = str(raw.get("clientFile") or "").strip()
+        else:
+            continue
+        if not dp and not cf:
+            continue
+        if not dp and cf and client_root and stream_root:
+            norm_root = os.path.normpath(client_root)
+            norm_cf = os.path.normpath(cf)
+            if norm_cf.startswith(norm_root + os.sep):
+                rel = norm_cf[len(norm_root) :].replace(os.sep, "/")
+                dp = stream_root.rstrip("/") + rel
+        if not dp:
+            continue
+        if dp.lower() in seen_req:
+            continue
+        seen_req.add(dp.lower())
+        if not cf and client_root:
+            rel_sp = to_stream_relative(dp, stream_root)
+            if rel_sp.startswith("/"):
+                cf = os.path.join(client_root, rel_sp.lstrip("/"))
+        normalized.append({"depotFile": dp, "clientFile": cf})
+
+    succeeded: list[str] = []
+    failed: list[dict[str, str]] = []
+    to_sync: list[dict[str, str]] = []
+
+    for item in normalized:
+        dp = item["depotFile"]
+        opened_info = opened_map.get(dp) or opened_map.get(dp.lower())
+        if opened_info:
+            cl = str(opened_info.get("change") or "default")
+            act = str(opened_info.get("action") or "edit")
+            cl_label = "default" if cl == "default" else f"#{cl}"
+            reason = f"已在 CL {cl_label} 检出（{act}），Force Get 不会覆盖已检出文件，请先回退或移入 CL 处理"
+            failed.append({"depotFile": dp, "reason": reason})
+            emitter.log("WARN", f"跳过已检出文件 {dp}：{reason}")
+        else:
+            to_sync.append(item)
+
+    backup_dir = ""
+    if do_backup and to_sync:
+        backup_items: list[tuple[str, str]] = []
+        for item in to_sync:
+            cf = item["clientFile"]
+            if cf and os.path.isfile(cf):
+                try:
+                    if os.path.getsize(cf) <= 100 * 1024 * 1024:
+                        backup_items.append((item["depotFile"], cf))
+                except OSError:
+                    pass
+        if backup_items:
+            backup_dir, bcnt = backup_files_to_app_support(backup_items, tag="force_sync")
+            emitter.log("INFO", f"已备份 {bcnt} 个本地修改文件至 {backup_dir}")
+
+    if to_sync:
+        emitter.log("INFO", f"正在对 {len(to_sync)} 个未检出冲突文件执行 p4 sync -f…")
+        esc_to_raw: dict[str, str] = {}
+        raw_by_low: dict[str, str] = {}
+        esc_items: list[str] = []
+        for item in to_sync:
+            dp = item["depotFile"]
+            esc = _escape_p4_wildcards(dp)
+            esc_to_raw[esc.lower()] = dp
+            raw_by_low[dp.lower()] = dp
+            esc_items.append(esc)
+
+        succeeded_low: set[str] = set()
+        failed_low: dict[str, str] = {}
+        unmatched_errors: list[str] = []
+
+        for idx in range(0, len(esc_items), CHUNK_SIZE):
+            chunk = esc_items[idx : idx + CHUNK_SIZE]
+            for r in p4.run_json_stream(["sync", "-f"], arg_file_lines=chunk):
+                dp_rec = _strip_p4_rev(str(r.get("depotFile") or ""))
+                if dp_rec:
+                    orig = raw_by_low.get(dp_rec.lower()) or esc_to_raw.get(dp_rec.lower()) or dp_rec
+                    if orig.lower() not in succeeded_low:
+                        succeeded_low.add(orig.lower())
+                        succeeded.append(orig)
+                    act = str(r.get("action") or "updated")
+                    rev = str(r.get("rev") or "")
+                    emitter.log("OK", f"已强制同步：{orig}#{rev} ({act})")
+                elif r.get("data"):
+                    msg_line = str(r["data"]).strip()
+                    if not msg_line:
+                        continue
+                    low_line = msg_line.lower()
+                    m_dp = re.match(r"^(//.+?)(?:#(?:\d+|none|head))?\s+-\s+(.+)$", msg_line)
+                    if m_dp:
+                        dp_msg = m_dp.group(1).strip()
+                        detail_msg = m_dp.group(2).strip()
+                        orig = raw_by_low.get(dp_msg.lower()) or esc_to_raw.get(dp_msg.lower()) or dp_msg
+                        if "up-to-date" in low_line:
+                            if orig.lower() not in succeeded_low:
+                                succeeded_low.add(orig.lower())
+                                succeeded.append(orig)
+                        else:
+                            failed_low[orig.lower()] = detail_msg
+                            emitter.log("FAIL", f"Force Get 失败 {orig}：{detail_msg}")
+                    else:
+                        unmatched_errors.append(msg_line)
+                        emitter.log("FAIL", msg_line)
+
+        for item in to_sync:
+            dp = item["depotFile"]
+            k = dp.lower()
+            if k in succeeded_low:
+                continue
+            reason = failed_low.get(k) or (unmatched_errors[0] if len(to_sync) == 1 and unmatched_errors else "Force Get 未成功（可能无权限或本地锁定）")
+            failed.append({"depotFile": dp, "reason": reason})
+
+    ok = len(failed) == 0
+    if ok:
+        summary = f"Force Get 完成：成功强制更新 {len(succeeded)} 个文件"
+    elif succeeded:
+        summary = f"Force Get 部分完成：成功 {len(succeeded)} 个，失败/跳过 {len(failed)} 个"
+    else:
+        summary = f"Force Get 失败：{len(failed)} 个文件未能更新"
+    emitter.log("OK" if ok else ("WARN" if succeeded else "FAIL"), summary)
+
+    res = {
+        "success": ok,
+        "succeeded": succeeded,
+        "failed": failed,
+        "updated_count": len(succeeded),
+        "backup_dir": backup_dir,
+        "message": summary,
     }
     emitter.emit("result", **res)
     return res
@@ -2072,6 +2464,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_sy.add_argument("--stream", action="store_true")
     p_sy.add_argument("--json", action="store_true")
 
+    p_sf = sub.add_parser("sync-force-files")
+    p_sf.add_argument("--files-json", required=True)
+    p_sf.add_argument("--no-backup", action="store_true")
+    p_sf.add_argument("--stream", action="store_true")
+    p_sf.add_argument("--json", action="store_true")
+
     p_sub = sub.add_parser("submit")
     p_sub.add_argument("--cl", required=True)
     p_sub.add_argument("--mode", choices=["test", "submit"], default="submit")
@@ -2124,6 +2522,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             res = cmd_sync_paths(p4, args.preset, paths, args.force, emitter)
             if args.stream:
                 return 0 if res.get("success") else 1
+        elif args.cmd == "sync-force-files":
+            items = list(_load_json_list_arg(args.files_json))
+            emitter = EventEmitter(stream=args.stream)
+            res = cmd_sync_force_files(p4, items, not args.no_backup, emitter)
+            if args.stream:
+                return 0 if res.get("success") else 1
         elif args.cmd == "submit":
             emitter = EventEmitter(stream=args.stream)
             fence = SubmitControlFence()
@@ -2146,6 +2550,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             raise P4Error(f"Unknown subcommand: {args.cmd}")
 
         sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=2 if not args.json else None) + "\n")
+        if args.cmd == "sync-force-files" and args.json:
+            return 0
         return 0 if res.get("success", True) else 1
     except Exception as e:
         err_obj = {"success": False, "error": str(e), "message": str(e)}

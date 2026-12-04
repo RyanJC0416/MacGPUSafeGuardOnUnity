@@ -56,6 +56,11 @@ if [ -d "Resources/submit" ]; then
   cp -R Resources/submit/* "$APP/Contents/Resources/submit/"
 fi
 
+if [ -d "Resources/psp" ]; then
+  mkdir -p "$APP/Contents/Resources/psp"
+  cp -R Resources/psp/* "$APP/Contents/Resources/psp/"
+fi
+
 if [ -d "Resources/bincmd" ]; then
   mkdir -p "$APP/Contents/Resources/bincmd"
   cp -R Resources/bincmd/* "$APP/Contents/Resources/bincmd/"
@@ -73,16 +78,21 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>CFBundleDisplayName</key><string>XYY_Mac_Helper</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>2.14.1</string>
+    <key>CFBundleShortVersionString</key><string>2.16.0</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key><true/>
+    </dict>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSRemovableVolumesUsageDescription</key><string>GpuSafeGuard 在扫描 Unity 项目和快照目录时可能遍历到挂载卷,需要授权读取以正常清理快照。</string>
     <key>NSDesktopFolderUsageDescription</key><string>GpuSafeGuard 可能需要读取桌面上的 Unity 项目文件。</string>
     <key>NSDocumentsFolderUsageDescription</key><string>GpuSafeGuard 可能需要读取文档目录中的 Unity 项目文件。</string>
     <key>NSDownloadsFolderUsageDescription</key><string>GpuSafeGuard 可能需要读取下载目录中的更新包。</string>
+    <key>NSLocalNetworkUsageDescription</key><string>XYY_Mac_Helper 的 QA 御令台与 PSP 服务器版本工具需要访问局域网内的共享配置服务与测试服务器。</string>
 </dict>
 </plist>
 EOF

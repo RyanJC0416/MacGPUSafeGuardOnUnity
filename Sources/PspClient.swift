@@ -1,0 +1,596 @@
+import Foundation
+import SwiftUI
+
+// MARK: - PSP 数据模型（与 Resources/psp/xyy_psp.py 对齐）
+
+struct PspServerInfo: Codable, Identifiable, Hashable, Sendable {
+    let name: String
+    let ssh_ip: String
+    let ssh_port: Int
+    let ssh_user: String
+    let ssh_home: String
+    let service_ip: String
+    let service_port: Int
+
+    var id: String { name }
+
+    var shortAddress: String {
+        service_port > 0 ? "\(service_ip):\(service_port)" : "\(ssh_ip):\(ssh_port)"
+    }
+}
+
+struct PspButtonSpec: Codable, Identifiable, Hashable, Sendable {
+    let text: String
+    let command: String
+    let row: Int
+    let needs_para: Bool
+    let use_stream: Bool
+
+    var id: String { "\(row)::\(command)::\(text)" }
+}
+
+struct PspConfigResult: Codable, Sendable {
+    let success: Bool
+    let psp_dir: String
+    let psp_dir_exists: Bool
+    let project_name: String
+    let cur_version: String
+    let lock_user: String
+    let last_server: String
+    let servers: [PspServerInfo]
+    let buttons: [PspButtonSpec]
+    let res_paths_count: Int
+    let commands_count: Int
+}
+
+struct PspStatusSnapshot: Codable, Equatable, Sendable {
+    let success: Bool
+    let server: String
+    let connected: Bool
+    let locked: Bool
+    let lock_message: String
+    let service_state: String
+    let status_raw: String
+    let version_summary: String
+    let version_raw: String
+    let res_uploaded: Bool
+    let local_cur_version: String
+    let message: String?
+}
+
+struct PspVersionItem: Codable, Identifiable, Hashable, Sendable {
+    let name: String
+    let category: String
+    var id: String { name }
+}
+
+struct PspVersionsListResult: Codable, Sendable {
+    let success: Bool
+    let items: [PspVersionItem]
+    let count: Int
+}
+
+struct PspActorsListResult: Codable, Sendable {
+    let success: Bool
+    let items: [String]
+    let count: Int
+}
+
+struct PspSimpleResult: Codable, Sendable {
+    let success: Bool
+    let message: String?
+    let error: String?
+}
+
+struct PspLogEntry: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let level: String
+    let message: String
+    let ts: String
+
+    var color: Color {
+        switch level.uppercased() {
+        case "OK": return .green
+        case "WARN": return .orange
+        case "FAIL", "ERROR": return .red
+        case "RAW": return .secondary
+        default: return .primary
+        }
+    }
+}
+
+private struct PspStreamEnvelope: Decodable {
+    let event: String
+    let ts: String?
+    let level: String?
+    let message: String?
+    let phase: String?
+    let success: Bool?
+    let server: String?
+    let connected: Bool?
+    let locked: Bool?
+    let lock_message: String?
+    let service_state: String?
+    let status_raw: String?
+    let version_summary: String?
+    let version_raw: String?
+    let res_uploaded: Bool?
+    let local_cur_version: String?
+    let error: String?
+}
+
+// MARK: - 进程桥接（支持 JSON 与流式事件 + 中止）
+
+final class PspBridge: @unchecked Sendable {
+    private let lock = NSLock()
+    private var activeProcess: Process?
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    static func scriptPath() -> String? {
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("psp/xyy_psp.py"),
+           FileManager.default.fileExists(atPath: bundled.path) {
+            return bundled.path
+        }
+        let devFallback = FileManager.default.currentDirectoryPath + "/Resources/psp/xyy_psp.py"
+        if FileManager.default.fileExists(atPath: devFallback) {
+            return devFallback
+        }
+        return nil
+    }
+
+    func runJSON<T: Decodable>(
+        _ type: T.Type,
+        workspace: String,
+        subcommandArgs: [String]
+    ) async throws -> T {
+        guard let script = Self.scriptPath() else {
+            throw NSError(domain: "XYYPsp", code: 1, userInfo: [NSLocalizedDescriptionKey: "App 包内缺少 psp/xyy_psp.py"])
+        }
+        let args = ["-u", script, "--workspace", workspace] + subcommandArgs
+        let outData: Data = try await Task.detached(priority: .userInitiated) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            proc.arguments = args
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = errPipe
+            try proc.run()
+            let out = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let err = errPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            if proc.terminationStatus != 0 {
+                if let simple = try? JSONDecoder().decode(PspSimpleResult.self, from: out),
+                   let msg = simple.error ?? simple.message, !msg.isEmpty {
+                    throw NSError(domain: "XYYPsp", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: msg])
+                }
+                let txt = String(data: err, encoding: .utf8) ?? String(data: out, encoding: .utf8) ?? "PSP 命令失败"
+                throw NSError(domain: "XYYPsp", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: txt.trimmingCharacters(in: .whitespacesAndNewlines)])
+            }
+            return out
+        }.value
+
+        return try JSONDecoder().decode(T.self, from: outData)
+    }
+
+    func runStream(
+        workspace: String,
+        subcommandArgs: [String],
+        onLine: @escaping @Sendable (String) -> Void
+    ) async -> Int32 {
+        guard let script = Self.scriptPath() else {
+            let err = #"{"event":"result","success":false,"message":"App 包内缺少 psp/xyy_psp.py"}"#
+            onLine(err)
+            return 1
+        }
+        let args = ["-u", script, "--workspace", workspace] + subcommandArgs
+        return await Task.detached(priority: .userInitiated) { [weak self] () -> Int32 in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            proc.arguments = args
+            let outPipe = Pipe()
+            proc.standardInput = FileHandle.nullDevice
+            proc.standardOutput = outPipe
+            proc.standardError = outPipe
+
+            self?.withLock { self?.activeProcess = proc }
+            do {
+                try proc.run()
+            } catch {
+                self?.withLock { self?.activeProcess = nil }
+                onLine(#"{"event":"result","success":false,"message":"启动进程失败"}"#)
+                return 1
+            }
+
+            let handle = outPipe.fileHandleForReading
+            var buffer = Data()
+            while true {
+                let chunk = handle.availableData
+                if chunk.isEmpty { break }
+                buffer.append(chunk)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let lineData = buffer.subdata(in: 0..<nl)
+                    buffer.removeSubrange(0...nl)
+                    if let text = String(data: lineData, encoding: .utf8)?.trimmingCharacters(in: CharacterSet(charactersIn: "\r")),
+                       !text.isEmpty {
+                        onLine(text)
+                    }
+                }
+            }
+            if !buffer.isEmpty,
+               let tail = String(data: buffer, encoding: .utf8)?.trimmingCharacters(in: .newlines),
+               !tail.isEmpty {
+                onLine(tail)
+            }
+            proc.waitUntilExit()
+            let code = proc.terminationStatus
+            self?.withLock { self?.activeProcess = nil }
+            return code
+        }.value
+    }
+
+    func cancelActive() {
+        let proc = withLock { activeProcess }
+        if let proc, proc.isRunning {
+            proc.terminate()
+        }
+    }
+}
+
+// MARK: - 主状态管理（PspStore）
+
+@MainActor
+final class PspStore: ObservableObject {
+    @Published var config: PspConfigResult? = nil
+    @Published var loadingConfig: Bool = false
+    @Published var selectedServerName: String = ""
+
+    @Published var status: PspStatusSnapshot? = nil
+    @Published var isConnected: Bool = false
+    @Published var isLocked: Bool = false
+    @Published var lockMessage: String = ""
+    @Published var serviceState: String = "unknown"
+
+    @Published var isRunning: Bool = false
+    @Published var currentTaskTitle: String = ""
+    @Published var lastSuccess: Bool? = nil
+    @Published var lastMessage: String? = nil
+
+    @Published var versions: [PspVersionItem] = []
+    @Published var loadingVersions: Bool = false
+    @Published var actors: [String] = []
+    @Published var actorDumps: [String] = []
+    @Published var loadingActors: Bool = false
+
+    @Published var logs: [PspLogEntry] = []
+    @Published var showLogDrawer: Bool = true
+    @Published var alwaysOnTop: Bool = false
+
+    @Published var noticeMessage: String? = nil
+    @Published var noticeIsError: Bool = false
+
+    private let bridge = PspBridge()
+    private var noticeTask: Task<Void, Never>?
+    private static let maxLogs = 600
+
+    var selectedServer: PspServerInfo? {
+        config?.servers.first(where: { $0.name == selectedServerName })
+    }
+
+    var buttonsByRow: [(row: Int, items: [PspButtonSpec])] {
+        guard let list = config?.buttons, !list.isEmpty else { return [] }
+        let grouped = Dictionary(grouping: list, by: \.row)
+        return grouped.keys.sorted().map { ($0, grouped[$0] ?? []) }
+    }
+
+    func showNotice(_ message: String, isError: Bool = false) {
+        noticeMessage = message
+        noticeIsError = isError
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4.5))
+            if !Task.isCancelled {
+                self?.noticeMessage = nil
+            }
+        }
+    }
+
+    func appendLog(level: String, message: String, ts: String? = nil) {
+        logs.append(PspLogEntry(level: level, message: message, ts: ts ?? Self.nowString()))
+        if logs.count > Self.maxLogs {
+            logs.removeFirst(logs.count - Self.maxLogs)
+        }
+    }
+
+    func clearLogs() {
+        logs.removeAll()
+        lastSuccess = nil
+        lastMessage = nil
+    }
+
+    func cancelActiveTask() {
+        bridge.cancelActive()
+        appendLog(level: "WARN", message: "已发送中止信号停止本地等待（已发往服务器的远端命令可能仍在继续）")
+    }
+
+    // MARK: - Config & Connection
+
+    func loadConfig(workspace: String) async {
+        guard !workspace.isEmpty else {
+            showNotice("请先在「设置」中配置 Unity 工程路径", isError: true)
+            return
+        }
+        loadingConfig = true
+        defer { loadingConfig = false }
+        do {
+            let cfg = try await bridge.runJSON(PspConfigResult.self, workspace: workspace, subcommandArgs: ["config", "--json"])
+            self.config = cfg
+            if self.selectedServerName.isEmpty || !cfg.servers.contains(where: { $0.name == self.selectedServerName }) {
+                self.selectedServerName = cfg.last_server.isEmpty ? (cfg.servers.first?.name ?? "") : cfg.last_server
+            }
+            if !cfg.psp_dir_exists {
+                showNotice("未在工作区找到 client/dev/design/tools/psp_cs 目录", isError: true)
+            }
+        } catch {
+            showNotice("读取 PSP 配置失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func connectAndStatus(workspace: String, lock: Bool) async {
+        guard !selectedServerName.isEmpty else {
+            showNotice("请先选择一台目标服务器", isError: true)
+            return
+        }
+        let srv = selectedServerName
+        var args = ["status", "--server", srv, "--stream"]
+        if lock { args.append("--lock") }
+        let ok = await runStreamingTask(
+            workspace: workspace,
+            title: lock ? "连接并锁服 \(srv)" : "刷新状态 \(srv)",
+            args: args
+        )
+        if !ok {
+            isConnected = false
+            serviceState = "unknown"
+        }
+    }
+
+    func disconnect(workspace: String) async {
+        guard !selectedServerName.isEmpty else { return }
+        let srv = selectedServerName
+        _ = try? await bridge.runJSON(PspSimpleResult.self, workspace: workspace, subcommandArgs: ["disconnect", "--server", srv, "--json"])
+        isConnected = false
+        isLocked = false
+        lockMessage = ""
+        serviceState = "unknown"
+        status = nil
+        showNotice("已断开 \(srv) SSH 复用连接", isError: false)
+    }
+
+    // MARK: - Service & Upload & Combine
+
+    func runServiceAction(workspace: String, action: String, label: String) async {
+        guard requireServer() else { return }
+        let ok = await runStreamingTask(
+            workspace: workspace,
+            title: "\(label) (\(selectedServerName))",
+            args: ["service", "--server", selectedServerName, "--action", action, "--stream"]
+        )
+        if ok {
+            await connectAndStatus(workspace: workspace, lock: false)
+        }
+    }
+
+    func runCombineRes(workspace: String, force: Bool) async {
+        guard !workspace.isEmpty else {
+            showNotice("工作区路径为空", isError: true)
+            return
+        }
+        var args = ["combine-res", "--stream"]
+        if force { args.append("--force") }
+        _ = await runStreamingTask(workspace: workspace, title: force ? "强制合并本地地形" : "合并本地地形", args: args)
+    }
+
+    func runUpload(workspace: String, mode: String, skipSchemaCheck: Bool, forceAll: Bool) async {
+        guard requireServer() else { return }
+        var args = ["upload", "--server", selectedServerName, "--mode", mode, "--stream"]
+        if skipSchemaCheck { args.append("--skip-schema-check") }
+        if forceAll { args.append("--force-all") }
+        let titleMap = ["reload": "上传资源并热更", "restart": "上传资源并重启", "only": "仅上传差异资源"]
+        let ok = await runStreamingTask(workspace: workspace, title: titleMap[mode] ?? "上传资源", args: args)
+        if ok {
+            await connectAndStatus(workspace: workspace, lock: false)
+        }
+    }
+
+    // MARK: - Versions & Upgrade
+
+    func fetchVersions(workspace: String) async {
+        guard requireServer() else { return }
+        loadingVersions = true
+        defer { loadingVersions = false }
+        do {
+            let res = try await bridge.runJSON(
+                PspVersionsListResult.self,
+                workspace: workspace,
+                subcommandArgs: ["versions-list", "--server", selectedServerName, "--json"]
+            )
+            self.versions = res.items
+            showNotice("已拉取 \(res.count) 个服务器可选版本", isError: false)
+        } catch {
+            showNotice("获取版本列表失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func runUpgrade(workspace: String, mode: String, version: String) async {
+        guard requireServer() else { return }
+        let v = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !v.isEmpty else {
+            showNotice("请先在版本列表中选中一个版本", isError: true)
+            return
+        }
+        let labelMap = ["keep": "不删档更新", "wipe": "删档更新", "auto": "删档更新并自动上传重启", "hot": "热更新"]
+        let ok = await runStreamingTask(
+            workspace: workspace,
+            title: "\(labelMap[mode] ?? "更新") \(v)",
+            args: ["upgrade", "--server", selectedServerName, "--mode", mode, "--version", v, "--stream"]
+        )
+        if ok {
+            await connectAndStatus(workspace: workspace, lock: false)
+        }
+    }
+
+    // MARK: - Actors, Time, DB, Dynamic Commands & Exec
+
+    func fetchActors(workspace: String) async {
+        guard requireServer() else { return }
+        loadingActors = true
+        defer { loadingActors = false }
+        do {
+            async let actRes = bridge.runJSON(
+                PspActorsListResult.self,
+                workspace: workspace,
+                subcommandArgs: ["actors-list", "--server", selectedServerName, "--json"]
+            )
+            async let dumpRes = bridge.runJSON(
+                PspActorsListResult.self,
+                workspace: workspace,
+                subcommandArgs: ["actors-list", "--server", selectedServerName, "--dumps", "--json"]
+            )
+            let (a, d) = try await (actRes, dumpRes)
+            self.actors = a.items
+            self.actorDumps = d.items
+            showNotice("已刷新：本服角色 \(a.count) 个 · 已拷贝存档 \(d.count) 个", isError: false)
+        } catch {
+            showNotice("拉取角色列表失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func runCommand(workspace: String, name: String, para: String = "", title: String? = nil) async {
+        guard requireServer() else { return }
+        var args = ["cmd-run", "--server", selectedServerName, "--name", name, "--stream"]
+        if !para.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args.append(contentsOf: ["--para", para])
+        }
+        _ = await runStreamingTask(workspace: workspace, title: title ?? "执行 \(name)", args: args)
+    }
+
+    func runExec(workspace: String, script: String) async {
+        guard requireServer() else { return }
+        let trimmed = script.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showNotice("请先输入要执行的服务器 Shell 命令", isError: true)
+            return
+        }
+        _ = await runStreamingTask(
+            workspace: workspace,
+            title: "执行远端 Shell 命令",
+            args: ["exec", "--server", selectedServerName, "--script", trimmed, "--stream"]
+        )
+    }
+
+    // MARK: - Streaming Core
+
+    private func requireServer() -> Bool {
+        if selectedServerName.isEmpty {
+            showNotice("请先选择一台目标服务器", isError: true)
+            return false
+        }
+        if isRunning {
+            showNotice("已有 PSP 任务正在执行（\(currentTaskTitle)），请等待完成或中止后再试", isError: true)
+            return false
+        }
+        return true
+    }
+
+    private func runStreamingTask(workspace: String, title: String, args: [String]) async -> Bool {
+        guard !isRunning else {
+            showNotice("已有 PSP 任务正在执行（\(currentTaskTitle)）", isError: true)
+            return false
+        }
+        isRunning = true
+        currentTaskTitle = title
+        lastSuccess = nil
+        lastMessage = nil
+        appendLog(level: "INFO", message: "▶ \(title)")
+
+        let code = await bridge.runStream(workspace: workspace, subcommandArgs: args) { [weak self] line in
+            Task { @MainActor [weak self] in
+                self?.handleStreamLine(line)
+            }
+        }
+
+        if isRunning {
+            isRunning = false
+            currentTaskTitle = ""
+            if lastSuccess == nil {
+                lastSuccess = (code == 0)
+                if code != 0 {
+                    let msg = "任务异常退出（exit=\(code)）"
+                    lastMessage = msg
+                    appendLog(level: "FAIL", message: msg)
+                    showNotice(msg, isError: true)
+                }
+            }
+        }
+        return lastSuccess == true
+    }
+
+    private func handleStreamLine(_ line: String) {
+        guard let data = line.data(using: .utf8),
+              let env = try? JSONDecoder().decode(PspStreamEnvelope.self, from: data) else {
+            appendLog(level: "RAW", message: line)
+            return
+        }
+        switch env.event {
+        case "log":
+            appendLog(level: env.level ?? "INFO", message: env.message ?? "", ts: env.ts)
+        case "status":
+            let snap = PspStatusSnapshot(
+                success: env.success ?? true,
+                server: env.server ?? selectedServerName,
+                connected: env.connected ?? true,
+                locked: env.locked ?? isLocked,
+                lock_message: env.lock_message ?? lockMessage,
+                service_state: env.service_state ?? "unknown",
+                status_raw: env.status_raw ?? "",
+                version_summary: env.version_summary ?? "",
+                version_raw: env.version_raw ?? "",
+                res_uploaded: env.res_uploaded ?? false,
+                local_cur_version: env.local_cur_version ?? (config?.cur_version ?? ""),
+                message: env.message
+            )
+            self.status = snap
+            self.isConnected = snap.connected
+            if let lk = env.locked, !(env.lock_message ?? "").isEmpty {
+                self.isLocked = lk
+                self.lockMessage = env.lock_message ?? ""
+            }
+            self.serviceState = snap.service_state
+        case "result":
+            isRunning = false
+            currentTaskTitle = ""
+            let ok = env.success ?? false
+            lastSuccess = ok
+            let msg = env.error ?? env.message ?? (ok ? "执行完成" : "执行失败")
+            lastMessage = msg
+            if let st = env.service_state, !st.isEmpty {
+                serviceState = st
+            }
+            showNotice(msg, isError: !ok)
+        default:
+            break
+        }
+    }
+
+    private static func nowString() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: Date())
+    }
+}

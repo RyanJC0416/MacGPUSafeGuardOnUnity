@@ -21,6 +21,7 @@ struct XYYMacHelperApp: App {
         WindowGroup("XYY_Mac_Helper", id: "main") {
             WorkbenchWindow()
                 .environmentObject(state)
+                .buttonStyle(HIGPushButtonStyle())
                 .frame(minWidth: 920, minHeight: 620)
         }
         .defaultSize(width: 1080, height: 740)
@@ -42,8 +43,12 @@ struct XYYMacHelperApp: App {
                         .keyboardShortcut("3", modifiers: .command)
                     Button("TAPD 看板") { state.activeSection = .tapd }
                         .keyboardShortcut("4", modifiers: .command)
-                    Button("Mac 适配") { state.activeSection = .renderAdapt }
+                    Button("QA 御令台") { state.activeSection = .qagm }
                         .keyboardShortcut("5", modifiers: .command)
+                    Button("PSP 版本") { state.activeSection = .psp }
+                        .keyboardShortcut("6", modifiers: .command)
+                    Button("Mac 适配") { state.activeSection = .renderAdapt }
+                        .keyboardShortcut("7", modifiers: .command)
                 }
             }
         }
@@ -51,9 +56,26 @@ struct XYYMacHelperApp: App {
         WindowGroup("TAPD 浮窗", id: "tapd-float") {
             TapdWidgetView(isFloatingWindow: true)
                 .environmentObject(state)
+                .buttonStyle(HIGPushButtonStyle())
         }
         .defaultSize(width: 400, height: 600)
         .defaultPosition(.trailing)
+
+        WindowGroup("QA 御令台", id: "qagm-float") {
+            QagmView(isFloatingWindow: true)
+                .environmentObject(state)
+                .buttonStyle(HIGPushButtonStyle())
+        }
+        .defaultSize(width: 1020, height: 700)
+        .defaultPosition(.center)
+
+        WindowGroup("PSP 服务器版本", id: "psp-float") {
+            PspView(isFloatingWindow: true)
+                .environmentObject(state)
+                .buttonStyle(HIGPushButtonStyle())
+        }
+        .defaultSize(width: 1020, height: 700)
+        .defaultPosition(.center)
     }
 }
 
@@ -110,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .store(in: &cancellables)
     }
 
-    private enum MenuTag: Int { case show = 1, openExporter, openSubmit, openTapd, openTapdFloat, toggleBinTools, killInfo, toggle, refresh, killEditor, killHub, update, quit }
+    private enum MenuTag: Int { case show = 1, openExporter, openSubmit, openTapd, openQagm, openPsp, openTapdFloat, toggleBinTools, killInfo, toggle, refresh, killEditor, killHub, update, quit }
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
@@ -125,6 +147,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("导表工具", #selector(openExporterMenu), .openExporter)
         add("提交工具", #selector(openSubmitMenu), .openSubmit)
         add("TAPD 看板", #selector(openTapdMenu), .openTapd)
+        add("QA 御令台", #selector(openQagmMenu), .openQagm)
+        add("PSP 版本", #selector(openPspMenu), .openPsp)
         add("打开 TAPD 浮窗…", #selector(openTapdFloatMenu), .openTapdFloat)
         add("BinTools 自动服务", #selector(toggleBinToolsMenu), .toggleBinTools)
         add("上次拦截：—", nil, .killInfo)
@@ -217,6 +241,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openTapdMenu() {
         state?.activeSection = .tapd
+        showWindow()
+    }
+
+    @objc private func openQagmMenu() {
+        state?.activeSection = .qagm
+        showWindow()
+    }
+
+    @objc private func openPspMenu() {
+        state?.activeSection = .psp
         showWindow()
     }
 

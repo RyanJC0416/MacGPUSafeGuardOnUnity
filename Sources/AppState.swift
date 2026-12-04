@@ -12,6 +12,8 @@ enum HelperNavSection: String, CaseIterable, Identifiable, Hashable {
     case exporter
     case submit
     case tapd
+    case qagm
+    case psp
     case renderAdapt
     case settings
 
@@ -23,6 +25,8 @@ enum HelperNavSection: String, CaseIterable, Identifiable, Hashable {
         case .exporter: return "导表工具"
         case .submit: return "提交工具"
         case .tapd: return "TAPD 看板"
+        case .qagm: return "QA 御令台"
+        case .psp: return "PSP 版本"
         case .renderAdapt: return "Mac 适配"
         case .settings: return "设置"
         }
@@ -34,13 +38,15 @@ enum HelperNavSection: String, CaseIterable, Identifiable, Hashable {
         case .exporter: return "tablecells"
         case .submit: return "paperplane.fill"
         case .tapd: return "checklist"
+        case .qagm: return "wand.and.stars"
+        case .psp: return "shippingbox.fill"
         case .renderAdapt: return "cpu"
         case .settings: return "gearshape"
         }
     }
 
     static var workspaceItems: [HelperNavSection] {
-        [.overview, .exporter, .submit, .tapd]
+        [.overview, .exporter, .submit, .tapd, .qagm, .psp]
     }
 
     static var systemItems: [HelperNavSection] {
@@ -91,6 +97,10 @@ final class AppState: ObservableObject {
     @Published var activeSettingsTab: SettingsSection = .general
     var openTapdFloatHandler: (() -> Void)? = nil
     @Published var pendingOpenTapdFloat: Bool = false
+    var openQagmFloatHandler: (() -> Void)? = nil
+    @Published var pendingOpenQagmFloat: Bool = false
+    var openPspFloatHandler: (() -> Void)? = nil
+    @Published var pendingOpenPspFloat: Bool = false
 
     @Published var submitSelectedCL: String = ""
     @Published var submitDescDraft: String = ""
@@ -99,6 +109,8 @@ final class AppState: ObservableObject {
     let submitLogStore = SubmitLogStore()
     let submitBridge = SubmitBridge()
     let tapdStore = TapdStore()
+    let qagmStore = QagmStore()
+    let pspStore = PspStore()
     @Published var exporterScan: ExporterScanResult? = nil
     @Published var exporterScanning: Bool = false
     @Published var exporterRunning: Bool = false

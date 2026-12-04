@@ -59,9 +59,19 @@ struct WorkbenchWindow: View {
         .navigationSplitViewStyle(.balanced)
         .onAppear {
             state.openTapdFloatHandler = { openWindow(id: "tapd-float") }
+            state.openQagmFloatHandler = { openWindow(id: "qagm-float") }
+            state.openPspFloatHandler = { openWindow(id: "psp-float") }
             if state.pendingOpenTapdFloat {
                 state.pendingOpenTapdFloat = false
                 openWindow(id: "tapd-float")
+            }
+            if state.pendingOpenQagmFloat {
+                state.pendingOpenQagmFloat = false
+                openWindow(id: "qagm-float")
+            }
+            if state.pendingOpenPspFloat {
+                state.pendingOpenPspFloat = false
+                openWindow(id: "psp-float")
             }
             state.refreshWatchdog()
             state.refreshProcessList()
@@ -121,7 +131,7 @@ struct WorkbenchWindow: View {
                     Image(systemName: "macwindow.on.rectangle")
                         .font(.system(size: 11.5))
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(HIGIconButtonStyle())
                 .foregroundStyle(.secondary)
                 .help("打开置顶 TAPD 浮窗")
             }
@@ -142,6 +152,7 @@ struct WorkbenchWindow: View {
             sidebarBadge(for: sec)
         }
         .padding(.vertical, 2)
+        .higHoverRow(selected: state.activeSection == sec, cornerRadius: 6)
     }
 
     @ViewBuilder
@@ -159,6 +170,16 @@ struct WorkbenchWindow: View {
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(Capsule().fill(Color.primary.opacity(0.08)))
+            }
+        case .qagm:
+            if state.qagmStore.isConnected {
+                Circle().fill(Color.green).frame(width: 6, height: 6)
+            }
+        case .psp:
+            if state.pspStore.isConnected {
+                Circle()
+                    .fill(state.pspStore.serviceState == "running" ? Color.green : Color.orange)
+                    .frame(width: 6, height: 6)
             }
         case .renderAdapt:
             if !state.injectSummary.allOK {
@@ -186,6 +207,10 @@ struct WorkbenchWindow: View {
             SubmitView()
         case .tapd:
             TapdWidgetView(isFloatingWindow: false)
+        case .qagm:
+            QagmView(isFloatingWindow: false)
+        case .psp:
+            PspView(isFloatingWindow: false)
         case .renderAdapt:
             RenderAdaptPageView()
         case .settings:
@@ -312,14 +337,14 @@ struct HeroStatus: View {
                     state.activateWatchdog()
                 }
                 .controlSize(.small)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HIGProminentButtonStyle())
                 .fixedSize()
             } else if notInP4 || !injectOK {
                 Button("前往处理") {
                     state.activeSection = .renderAdapt
                 }
                 .controlSize(.small)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HIGProminentButtonStyle())
                 .fixedSize()
             }
         }
@@ -425,10 +450,59 @@ struct ServicesCard: View {
                 }
             }
 
-            if !state.lingshuTools.isEmpty {
+            Divider()
+
+            HIGSettingRow(
+                icon: "wand.and.stars",
+                iconColor: state.qagmStore.isConnected ? .green : .indigo,
+                title: "QA 御令台（Mac 原生）",
+                subtitle: state.qagmStore.isConnected
+                    ? "已连接 Unity 桥接 · \(state.qagmStore.status?.roleName ?? "")"
+                    : "GM 指令、战斗开关、NPC/GOAP、任务真完成与实时监控"
+            ) {
+                HStack(spacing: 6) {
+                    Button("打开") {
+                        state.activeSection = .qagm
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                    Button("独立窗") {
+                        openWindow(id: "qagm-float")
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+            }
+
+            Divider()
+
+            HIGSettingRow(
+                icon: "shippingbox.fill",
+                iconColor: state.pspStore.isConnected ? .green : .teal,
+                title: "PSP 服务器版本（Mac 原生）",
+                subtitle: state.pspStore.isConnected
+                    ? "已连接 \(state.pspStore.selectedServerName) · \(state.pspStore.serviceState == "running" ? "运行中" : "已停止")"
+                    : "SSH 复用锁服、MD5 差异上传热更、版本更新与角色存档"
+            ) {
+                HStack(spacing: 6) {
+                    Button("打开") {
+                        state.activeSection = .psp
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                    Button("独立窗") {
+                        openWindow(id: "psp-float")
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+            }
+
+            let wineRows = state.lingshuTools.filter { $0.spec.id != "qagm" && $0.spec.id != "psp" }
+            if !wineRows.isEmpty {
                 Divider()
                 HStack(spacing: 10) {
-                    ForEach(state.lingshuTools) { row in
+                    ForEach(wineRows) { row in
                         HStack(spacing: 8) {
                             Image(systemName: row.spec.symbol)
                                 .font(.system(size: 12.5, weight: .medium))
@@ -669,7 +743,7 @@ struct LogCard: View {
                         .font(.system(size: 11, weight: .medium))
                         .frame(width: 22, height: 20)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(HIGIconButtonStyle())
                 .foregroundStyle(.secondary)
                 .help(expanded ? "收起日志" : "展开完整日志")
             }
@@ -719,13 +793,7 @@ struct LogCard: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
-                .background(Theme.wellBackground)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Metric.innerRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.Metric.innerRadius, style: .continuous)
-                        .strokeBorder(Theme.border, lineWidth: 1)
-                )
-                .contentShape(Rectangle())
+                .higHoverCard(cornerRadius: Theme.Metric.innerRadius, baseFill: Theme.wellBackground)
                 .onTapGesture {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         expanded = true
@@ -825,7 +893,7 @@ struct UpdateBadge: View {
                     Label("更新到 v\(version)", systemImage: "arrow.down.circle.fill")
                         .font(.system(size: 11, weight: .medium))
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HIGProminentButtonStyle())
                 .controlSize(.small)
                 .disabled(Updater.isAppTranslocated())
             case .downloading:
@@ -840,7 +908,7 @@ struct UpdateBadge: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.orange)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(HIGIconButtonStyle())
                 .help("\(msg)\n点击重试")
             default:
                 Button { state.checkForUpdates() } label: {
@@ -848,7 +916,7 @@ struct UpdateBadge: View {
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(HIGIconButtonStyle())
                 .help(state.updateStatus == .upToDate ? "已是最新 · 点击重新检查" : "点击检查更新")
             }
         }

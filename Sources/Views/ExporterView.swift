@@ -209,7 +209,7 @@ struct ExporterView: View {
                             state.exporterSelectedSheetKeys.removeAll()
                         }
                         .font(.system(size: 11))
-                        .buttonStyle(.borderless)
+                        .buttonStyle(HIGIconButtonStyle())
                     }
                     Spacer()
                     if let err = state.exporterError, !err.isEmpty {
@@ -306,7 +306,7 @@ struct ExporterView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .contentShape(Rectangle())
+            .higHoverRow()
             .onTapGesture {
                 if expandedCategories.contains(category) {
                     expandedCategories.remove(category)
@@ -385,7 +385,7 @@ struct ExporterView: View {
                         .font(.system(size: 14))
                         .foregroundStyle(selectedCount > 0 ? Color.accentColor : Color.secondary)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(HIGIconButtonStyle())
 
                 Button {
                     toggleWorkbook(wb, allSelected: allSelected)
@@ -432,10 +432,11 @@ struct ExporterView: View {
                     .padding(.vertical, 3)
                     .background(RoundedRectangle(cornerRadius: 4).fill(Theme.wellBackground))
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(HIGIconButtonStyle())
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
+            .higHoverRow()
 
             if isExpanded {
                 VStack(spacing: 0) {
@@ -462,7 +463,7 @@ struct ExporterView: View {
                         .padding(.leading, 32)
                         .padding(.trailing, 12)
                         .padding(.vertical, 5)
-                        .contentShape(Rectangle())
+                        .higHoverRow(selected: checked, paintSelected: true)
                         .onTapGesture {
                             if checked {
                                 state.exporterSelectedSheetKeys.remove(k)
@@ -558,7 +559,7 @@ struct ExporterView: View {
             } label: {
                 Label(state.exporterRunning ? "导表中…" : "导出并 Checkout", systemImage: "play.fill")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(HIGProminentButtonStyle())
             .controlSize(.regular)
             .fixedSize()
             .disabled(state.exporterRunning || state.exporterSelectedSheetKeys.isEmpty)

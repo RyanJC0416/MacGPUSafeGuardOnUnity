@@ -52,7 +52,12 @@ struct SubmitView: View {
     @State private var reconcileNewDesc: String = "[config] 更新配置与资源"
 
     // 同步更新
-    @State private var syncForce: Bool = false
+    @State private var selectedSyncConflicts: Set<String> = []
+    @State private var showForceSyncConfirm: Bool = false
+    @State private var showSyncPathsDisclosure: Bool = false
+    @State private var syncMoveTargetCL: String = "new"
+    @State private var syncMoveNewDesc: String = "[sync] 保留拉新冲突的本地修改"
+    @State private var runningForceSync: Bool = false
 
     // P4 环境切换
     @State private var activeEnvName: String = ""
@@ -140,6 +145,16 @@ struct SubmitView: View {
             Text(skipCheck
                  ? "已勾选跳过 CheckServer：将直接备份、清理搁置并提交至 Perforce。"
                  : "将自动锁定描述（附 [Submit By SubmitTool]）、刷新 Shelve、过 CheckServer 与一致性守卫校验后自动提交。")
+        }
+        .alert("确认强制覆盖选中文件 (Force Get)？", isPresented: $showForceSyncConfirm) {
+            Button("直接覆盖（不备份）", role: .destructive) { runForceGetSelectedConflicts(backup: false) }
+            Button("备份并覆盖") { runForceGetSelectedConflicts(backup: true) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将对选中 \(selectedSyncConflicts.count) 个冲突文件执行 p4 sync -f 覆盖为服务器最新版本；已在 CL 检出的文件会自动跳过以免丢失修改。可选择直接覆盖或先备份至 AppSupport/submit_backups。")
+        }
+        .onChange(of: state.submitLogStore.syncConflicts) { _, newConflicts in
+            selectedSyncConflicts = Set(newConflicts.filter { !$0.is_opened }.map(\.id))
         }
     }
 
@@ -267,9 +282,12 @@ struct SubmitView: View {
                             .lineLimit(2)
                     }
                     .padding(.vertical, 3)
+                    .higHoverRow(selected: selectedCL == item.cl, cornerRadius: 6)
                     .tag(item.cl)
                 }
-                .listStyle(.sidebar)
+                .listStyle(.inset)
+                .scrollContentBackground(.hidden)
+                .background(Theme.canvasBackground)
                 .onChange(of: selectedCL) { _, newCL in
                     if !newCL.isEmpty {
                         loadCLDetail(newCL)
@@ -535,7 +553,7 @@ struct SubmitView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .contentShape(Rectangle())
+                        .higHoverRow(selected: checked, paintSelected: true)
                         .onTapGesture {
                             if checked {
                                 selectedFiles.remove(f.depotFile)
@@ -609,7 +627,7 @@ struct SubmitView: View {
             } label: {
                 Label(state.submitLogStore.isRunning ? "执行中…" : "开始提交", systemImage: "paperplane.fill")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(HIGProminentButtonStyle())
             .controlSize(.regular)
             .fixedSize()
             .disabled(
@@ -647,7 +665,7 @@ struct SubmitView: View {
                             .font(.system(size: 11))
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HIGProminentButtonStyle())
                 .controlSize(.small)
                 .fixedSize()
                 .disabled(scanningReconcile || state.submitLogStore.isRunning)
@@ -703,7 +721,7 @@ struct SubmitView: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 5)
-                            .contentShape(Rectangle())
+                            .higHoverRow(selected: checked, paintSelected: true)
                             .onTapGesture {
                                 if checked {
                                     selectedReconcilePaths.remove(item.depotFile)
@@ -742,7 +760,7 @@ struct SubmitView: View {
                 Button("检入选中文件 (\(selectedReconcilePaths.count))") {
                     applyReconcile()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HIGProminentButtonStyle())
                 .controlSize(.regular)
                 .fixedSize()
                 .disabled(selectedReconcilePaths.isEmpty || state.submitLogStore.isRunning)
@@ -756,7 +774,8 @@ struct SubmitView: View {
     // MARK: - Tab 3: 同步更新
 
     private var syncTabBody: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let conflicts = state.submitLogStore.syncConflicts
+        return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text("更新范围:")
                     .font(.system(size: 11))
@@ -767,31 +786,47 @@ struct SubmitView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 280)
+                .frame(width: 260)
                 .controlSize(.small)
 
-                Toggle("强制覆盖 (Force Get)", isOn: $syncForce)
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                if let pr = (info?.reconcile_presets ?? []).first(where: { $0.name == selectedPreset }) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            showSyncPathsDisclosure.toggle()
+                        }
+                    } label: {
+                        Label(
+                            showSyncPathsDisclosure ? "收起范围 (\(pr.include_paths.count))" : "查看范围 (\(pr.include_paths.count))",
+                            systemImage: showSyncPathsDisclosure ? "chevron.up" : "chevron.down"
+                        )
+                        .font(.system(size: 11))
+                    }
+                    .controlSize(.small)
                     .fixedSize()
+                }
 
                 Spacer()
 
                 Button {
                     runSync()
                 } label: {
-                    Label("开始同步拉新", systemImage: "arrow.down.circle.fill")
+                    if state.submitLogStore.isRunning {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("开始同步拉新", systemImage: "arrow.down.circle.fill")
+                    }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HIGProminentButtonStyle())
                 .controlSize(.regular)
                 .fixedSize()
-                .disabled(selectedPreset.isEmpty || state.submitLogStore.isRunning)
+                .disabled(selectedPreset.isEmpty || state.submitLogStore.isRunning || runningForceSync)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
 
-            if let pr = (info?.reconcile_presets ?? []).first(where: { $0.name == selectedPreset }) {
-                Text("包含路径（共 \(pr.include_paths.count) 条）：")
-                    .font(.system(size: 11, weight: .semibold))
+            if showSyncPathsDisclosure,
+               let pr = (info?.reconcile_presets ?? []).first(where: { $0.name == selectedPreset }) {
+                Divider()
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(pr.include_paths, id: \.self) { p in
@@ -800,14 +835,157 @@ struct SubmitView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(8)
+                    .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.wellBackground))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.border, lineWidth: 1))
+                .frame(maxHeight: 130)
+                .background(Theme.wellBackground)
+            }
+
+            Divider()
+
+            if !conflicts.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.orange)
+                    Text("发现 \(conflicts.count) 个冲突文件（已选 \(selectedSyncConflicts.count)）")
+                        .font(.system(size: 11, weight: .semibold))
+                    Spacer()
+                    Button("全选未检出") {
+                        selectedSyncConflicts = Set(conflicts.filter { !$0.is_opened }.map(\.id))
+                    }
+                    .controlSize(.mini)
+                    Button("全选") {
+                        selectedSyncConflicts = Set(conflicts.map(\.id))
+                    }
+                    .controlSize(.mini)
+                    Button("清空") {
+                        selectedSyncConflicts.removeAll()
+                    }
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Color.orange.opacity(0.08))
+
+                Divider()
+
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(conflicts) { item in
+                            let checked = selectedSyncConflicts.contains(item.id)
+                            HStack(spacing: 8) {
+                                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(checked ? Color.accentColor : Color.secondary)
+
+                                Text(item.is_opened
+                                     ? "已检出 \(item.opened_cl.isEmpty || item.opened_cl == "default" ? "default" : "CL #" + item.opened_cl)"
+                                     : "本地冲突")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(item.is_opened ? Color.red : Color.orange)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill((item.is_opened ? Color.red : Color.orange).opacity(0.14)))
+                                    .fixedSize()
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(item.streamPath)
+                                            .font(Theme.monoSmall)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        if !item.rev.isEmpty {
+                                            Text("#\(item.rev)")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                    Text(item.reason)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .higHoverRow(selected: checked, paintSelected: true)
+                            .onTapGesture {
+                                if checked {
+                                    selectedSyncConflicts.remove(item.id)
+                                } else {
+                                    selectedSyncConflicts.insert(item.id)
+                                }
+                            }
+                            Divider()
+                        }
+                    }
+                }
+
+                Divider()
+
+                HStack(spacing: 8) {
+                    Button {
+                        showForceSyncConfirm = true
+                    } label: {
+                        if runningForceSync {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("强制更新选中 (Force Get) (\(selectedSyncConflicts.count))", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                    .buttonStyle(HIGProminentButtonStyle())
+                    .tint(.orange)
+                    .controlSize(.regular)
+                    .fixedSize()
+                    .disabled(selectedSyncConflicts.isEmpty || runningForceSync || state.submitLogStore.isRunning)
+
+                    Spacer()
+
+                    Text("保留修改并移入:")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Picker("", selection: $syncMoveTargetCL) {
+                        Text("自动新建 CL").tag("new")
+                        Text("default CL").tag("default")
+                        ForEach(cls.filter { $0.cl != "default" }) { c in
+                            Text("CL \(c.cl) · \(c.shortDesc)").tag(c.cl)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 190)
+                    .controlSize(.small)
+
+                    if syncMoveTargetCL == "new" {
+                        TextField("新 CL 描述", text: $syncMoveNewDesc)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11))
+                            .frame(width: 150)
+                    }
+
+                    Button("移入 CL (\(selectedSyncConflicts.count))") {
+                        moveSelectedConflictsToCL()
+                    }
+                    .controlSize(.regular)
+                    .fixedSize()
+                    .disabled(selectedSyncConflicts.isEmpty || runningForceSync || state.submitLogStore.isRunning)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Theme.cardBackground)
+            } else {
+                HIGEmptyState(
+                    icon: state.submitLogStore.hasCompletedSync ? "checkmark.circle" : "arrow.down.circle",
+                    title: state.submitLogStore.hasCompletedSync ? "同步拉新完成，无冲突文件" : "同步更新工作区（支持冲突二次处理）",
+                    caption: state.submitLogStore.hasCompletedSync
+                        ? "本次更新 \(state.submitLogStore.syncUpdatedCount) 个文件；如遇到本地冲突会在此列出供勾选 Force Get 或移入 CL。"
+                        : "先执行安全拉新（无超时分路径同步）；若遇到本地已修改或已检出冲突，将在此列出并支持二次勾选强制覆盖或移入 CL。"
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(14)
     }
 
     // MARK: - 新建 CL 弹窗
@@ -826,7 +1004,7 @@ struct SubmitView: View {
                     showNewCLSheet = false
                     createNewCL(desc: desc.isEmpty ? "[Pending CL] Created by XYY_Mac_Helper" : desc)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HIGProminentButtonStyle())
             }
         }
         .padding(18)
@@ -941,14 +1119,7 @@ struct SubmitView: View {
     }
 
     private func applyTapdLineToDesc(_ p4Line: String) {
-        if let range = p4Line.range(of: "entry_id:") {
-            let entryToken = String(p4Line[range.lowerBound...])
-            if descDraft.contains(entryToken) {
-                return
-            }
-        }
-        let trimmed = descDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        descDraft = trimmed.isEmpty ? p4Line : "\(p4Line)\n\(trimmed)"
+        descDraft = p4Line
     }
 
     private func saveDescription() {
@@ -1155,9 +1326,9 @@ struct SubmitView: View {
     }
 
     private func runSync() {
-        var args = ["sync-paths", "--preset", selectedPreset, "--stream"]
-        if syncForce { args.append("--force") }
-        state.submitLogStore.beginRun(initialMessage: "[同步] 开始拉新预设「\(selectedPreset)」…")
+        let args = ["sync-paths", "--preset", selectedPreset, "--stream"]
+        selectedSyncConflicts.removeAll()
+        state.submitLogStore.beginSyncRun(initialMessage: "[同步] 开始拉新预设「\(selectedPreset)」…")
         Task {
             let _ = await state.submitBridge.runStream(
                 workspace: workspaceRoot,
@@ -1168,6 +1339,97 @@ struct SubmitView: View {
                 store: state.submitLogStore
             )
             refreshAll()
+        }
+    }
+
+    private func runForceGetSelectedConflicts(backup: Bool) {
+        let chosen = state.submitLogStore.syncConflicts.filter { selectedSyncConflicts.contains($0.id) }
+        guard !chosen.isEmpty else { return }
+        let payload = chosen.map { ["depotFile": $0.depotFile, "clientFile": $0.clientFile] }
+        runningForceSync = true
+        bannerError = nil
+        state.submitLogStore.appendLog(level: "INFO", message: "[Force Get] 开始对 \(chosen.count) 个选中冲突文件执行强制更新（\(backup ? "先备份" : "直接覆盖，不备份")）…")
+
+        Task {
+            defer { runningForceSync = false }
+            do {
+                let jsonPath = try SubmitBridge.writeTempJSON(payload)
+                defer { try? FileManager.default.removeItem(atPath: jsonPath) }
+                var subArgs = ["sync-force-files", "--files-json", jsonPath, "--json"]
+                if !backup { subArgs.append("--no-backup") }
+                let res = try await state.submitBridge.runJSON(
+                    SubmitSyncForceResult.self,
+                    workspace: workspaceRoot,
+                    port: activePort.isEmpty ? nil : activePort,
+                    client: activeClientOverride,
+                    subcommandArgs: subArgs
+                )
+                if let bdir = res.backup_dir, !bdir.isEmpty {
+                    state.submitLogStore.appendLog(level: "INFO", message: "本地冲突文件已备份至：\(bdir)")
+                }
+                let okSet = Set(res.succeeded.map { $0.lowercased() })
+                if !okSet.isEmpty {
+                    state.submitLogStore.removeSyncConflicts(Set(res.succeeded))
+                    for sp in res.succeeded {
+                        state.submitLogStore.appendLog(level: "OK", message: "已强制更新：\(sp)")
+                    }
+                    let removedIds = chosen.filter { okSet.contains($0.depotFile.lowercased()) }.map(\.id)
+                    selectedSyncConflicts.subtract(removedIds)
+                }
+                for failItem in res.failed {
+                    state.submitLogStore.markSyncConflictFailed(depotFile: failItem.depotFile, reason: failItem.reason)
+                    state.submitLogStore.appendLog(level: "FAIL", message: "Force Get 失败 \(failItem.depotFile)：\(failItem.reason)")
+                }
+                let summary = res.message ?? "Force Get 完成"
+                state.submitLogStore.appendLog(level: res.success ? "OK" : (res.updated_count > 0 ? "WARN" : "FAIL"), message: summary)
+                if !res.success && !res.failed.isEmpty {
+                    self.bannerError = summary
+                }
+                refreshAll()
+            } catch {
+                self.bannerError = error.localizedDescription
+                state.submitLogStore.appendLog(level: "FAIL", message: "Force Get 执行异常：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func moveSelectedConflictsToCL() {
+        let chosen = state.submitLogStore.syncConflicts.filter { selectedSyncConflicts.contains($0.id) }
+        guard !chosen.isEmpty else { return }
+        let payload = chosen.map {
+            [
+                "depotFile": $0.depotFile,
+                "clientFile": $0.clientFile,
+                "action": $0.is_opened ? "reopen" : "edit",
+            ]
+        }
+        let target = syncMoveTargetCL
+        let desc = syncMoveNewDesc
+        let movedIds = Set(chosen.map(\.id))
+        let movedDepots = Set(chosen.map(\.depotFile))
+        bannerError = nil
+
+        Task {
+            do {
+                let jsonPath = try SubmitBridge.writeTempJSON(payload)
+                defer { try? FileManager.default.removeItem(atPath: jsonPath) }
+                let res = try await state.submitBridge.runJSON(
+                    SubmitActionResult.self,
+                    workspace: workspaceRoot,
+                    port: activePort.isEmpty ? nil : activePort,
+                    client: activeClientOverride,
+                    subcommandArgs: ["reconcile-apply", "--target-cl", target, "--new-desc", desc, "--files-json", jsonPath, "--json"]
+                )
+                state.submitLogStore.removeSyncConflicts(movedDepots.union(movedIds))
+                selectedSyncConflicts.subtract(movedIds)
+                state.submitLogStore.appendLog(level: "OK", message: res.message ?? "已移入目标 CL")
+                if let newCl = res.cl {
+                    self.selectedCL = newCl
+                }
+                refreshAll()
+            } catch {
+                self.bannerError = error.localizedDescription
+            }
         }
     }
 }
