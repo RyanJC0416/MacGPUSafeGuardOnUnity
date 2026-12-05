@@ -21,7 +21,6 @@ struct XYYMacHelperApp: App {
         WindowGroup("XYY_Mac_Helper", id: "main") {
             WorkbenchWindow()
                 .environmentObject(state)
-                .buttonStyle(HIGPushButtonStyle())
                 .frame(minWidth: 920, minHeight: 620)
         }
         .defaultSize(width: 1080, height: 740)
@@ -47,8 +46,10 @@ struct XYYMacHelperApp: App {
                         .keyboardShortcut("5", modifiers: .command)
                     Button("PSP 版本") { state.activeSection = .psp }
                         .keyboardShortcut("6", modifiers: .command)
-                    Button("Mac 适配") { state.activeSection = .renderAdapt }
+                    Button("打包版") { state.activeSection = .launcher }
                         .keyboardShortcut("7", modifiers: .command)
+                    Button("Mac 适配") { state.activeSection = .renderAdapt }
+                        .keyboardShortcut("8", modifiers: .command)
                 }
             }
         }

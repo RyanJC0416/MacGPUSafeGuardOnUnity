@@ -50,9 +50,11 @@ struct WorkbenchWindow: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebar
+                .buttonStyle(HIGPushButtonStyle())
                 .navigationSplitViewColumnWidth(min: 192, ideal: 208, max: 232)
         } detail: {
             detailContent
+                .buttonStyle(HIGPushButtonStyle())
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.canvasBackground)
         }
@@ -181,6 +183,10 @@ struct WorkbenchWindow: View {
                     .fill(state.pspStore.serviceState == "running" ? Color.green : Color.orange)
                     .frame(width: 6, height: 6)
             }
+        case .launcher:
+            if state.launcherStore.isGameRunning {
+                Circle().fill(Color.green).frame(width: 6, height: 6)
+            }
         case .renderAdapt:
             if !state.injectSummary.allOK {
                 Circle()
@@ -211,6 +217,8 @@ struct WorkbenchWindow: View {
             QagmView(isFloatingWindow: false)
         case .psp:
             PspView(isFloatingWindow: false)
+        case .launcher:
+            LauncherView(store: state.launcherStore)
         case .renderAdapt:
             RenderAdaptPageView()
         case .settings:

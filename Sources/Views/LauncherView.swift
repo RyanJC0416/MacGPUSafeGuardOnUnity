@@ -1,0 +1,843 @@
+import SwiftUI
+import AppKit
+
+private enum LauncherBuildFilter: String, CaseIterable, Identifiable, Hashable {
+    case all, release, dev
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .all: return "全部"
+        case .release: return "Release"
+        case .dev: return "Dev"
+        }
+    }
+}
+
+/// 打包版客户端（QAGM HTTP 分发 + CrossOver 高性能跑测）精简原生工作台
+struct LauncherView: View {
+    @EnvironmentObject var state: AppState
+    @ObservedObject var store: LauncherStore
+
+    @State private var revSearch: String = ""
+    @State private var buildFilter: LauncherBuildFilter = .all
+    @State private var showAdvancedPerf: Bool = false
+    @State private var showPlayerLogSheet: Bool = false
+    @State private var logDrawerHeight: CGFloat = 170
+    @State private var logDragStartHeight: CGFloat? = nil
+    @State private var showFixConfirm: Bool = false
+    @State private var showPurgeConfirm: Bool = false
+
+    private var workspaceRoot: String {
+        let p = state.unityProjectPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !p.isEmpty else { return "" }
+        if p.hasSuffix("/client/unity") {
+            return String(p.dropLast("/client/unity".count))
+        }
+        return p
+    }
+
+    private var latestRevision: String {
+        store.revisions.first?.revision ?? ""
+    }
+
+    /// 智能合并「拉取 / 更新 / 切换版本」的目标版本号与文案，彻底消除重复拉取按钮
+    private var primarySyncTarget: (revision: String, label: String, icon: String) {
+        let sel = store.selectedRevision
+        let local = store.currentLocalRevision
+        let latest = latestRevision
+        if !store.isInstalled {
+            let rev = sel.isEmpty ? latest : sel
+            return (rev, rev.isEmpty ? "拉取打包版" : "拉取 r\(rev)", "arrow.down.circle")
+        }
+        if !sel.isEmpty && sel != local {
+            let selNum = Int(sel) ?? 0
+            let locNum = Int(local) ?? 0
+            let verb = selNum > locNum ? "更新至" : "切换至"
+            return (sel, "\(verb) r\(sel)", "arrow.down.circle")
+        }
+        if !latest.isEmpty && latest != local {
+            return (latest, "更新至最新 r\(latest)", "arrow.down.circle")
+        }
+        return (sel, "已是最新", "checkmark.circle")
+    }
+
+    private var isUpToDate: Bool {
+        store.isInstalled && !latestRevision.isEmpty && store.currentLocalRevision == latestRevision
+            && (store.selectedRevision.isEmpty || store.selectedRevision == store.currentLocalRevision)
+    }
+
+    private var headerSubtitle: String {
+        guard let st = store.status else {
+            return "QAGM HTTP 智能区间拉取 · CrossOver 高性能档位"
+        }
+        var parts: [String] = []
+        if store.isGameRunning {
+            let pids = st.running_pids.map(String.init).joined(separator: ",")
+            parts.append("运行中 (PID \(pids))")
+        } else if store.isInstalled {
+            parts.append("本地 r\(st.local.revision.isEmpty ? "?" : st.local.revision)")
+        } else {
+            parts.append("未安装")
+        }
+        if !latestRevision.isEmpty {
+            parts.append(store.currentLocalRevision == latestRevision && store.isInstalled ? "已是最新" : "最新 r\(latestRevision)")
+        }
+        if st.crossover_installed {
+            parts.append("CrossOver \(st.crossover_version)")
+        } else {
+            parts.append("未安装 CrossOver")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var filteredRevisions: [LauncherRevisionItem] {
+        let q = revSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return store.revisions.filter { item in
+            if buildFilter == .dev && !item.isDev { return false }
+            if buildFilter == .release && !item.isRelease { return false }
+            if q.isEmpty { return true }
+            return item.revision.contains(q)
+                || (item.changelist ?? "").lowercased().contains(q)
+                || item.message.lowercased().contains(q)
+                || item.date.lowercased().contains(q)
+        }
+    }
+
+    private var displayStoragePath: String {
+        let p = store.storageRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if p.isEmpty { return "~/Games/XYY_Client_Builds" }
+        if p.hasPrefix(home) { return "~" + p.dropFirst(home.count) }
+        return p
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HIGPageHeader(
+                title: "打包版客户端",
+                subtitle: headerSubtitle,
+                icon: "play.desktopcomputer",
+                iconColor: .purple
+            ) {
+                HStack(spacing: 8) {
+                    if store.isGameRunning {
+                        DangerButton(title: "强杀", systemImage: "xmark.octagon.fill", enabled: !store.isRunningTask) {
+                            Task { await store.killGame(workspace: workspaceRoot) }
+                        }
+                    }
+
+                    // 唯一主拉取/更新入口（按选中/本地状态自动切换文案）
+                    let target = primarySyncTarget
+                    Button {
+                        Task { await store.syncBuild(workspace: workspaceRoot, revision: target.revision, fix: false) }
+                    } label: {
+                        if store.isRunningTask && !store.currentTaskTitle.contains("启动") {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label(target.label, systemImage: target.icon)
+                                .font(.system(size: 11.5))
+                        }
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(store.isRunningTask || store.status?.config_exists != true || isUpToDate)
+
+                    // 唯一启动跑测入口
+                    Button {
+                        Task { await store.launchGame(workspace: workspaceRoot) }
+                    } label: {
+                        if store.isRunningTask && store.currentTaskTitle.contains("启动") {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label(store.isGameRunning ? "再启一个" : "启动跑测", systemImage: "play.fill")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                    }
+                    .buttonStyle(HIGProminentButtonStyle())
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(store.isRunningTask || !store.isInstalled || store.status?.crossover_installed != true)
+
+                    // 刷新版本列表
+                    Button {
+                        Task { await store.refreshStatus(workspace: workspaceRoot, alsoFetchRemote: true, userTriggered: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(HIGIconButtonStyle())
+                    .disabled(store.loadingStatus || store.loadingRevisions || store.isRunningTask)
+                    .help("刷新本地状态与 QAGM 最新版本列表")
+
+                    // 低频维护操作统一收进「更多」菜单
+                    Menu {
+                        if let dir = store.status?.local.repo_dir, !dir.isEmpty, FileManager.default.fileExists(atPath: dir) {
+                            Button {
+                                NSWorkspace.shared.open(URL(fileURLWithPath: dir))
+                            } label: {
+                                Label("在访达打开包目录", systemImage: "folder")
+                            }
+                        } else {
+                            Button {
+                                let root = store.storageRoot.isEmpty
+                                    ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Games/XYY_Client_Builds").path
+                                    : store.storageRoot
+                                try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+                                NSWorkspace.shared.open(URL(fileURLWithPath: root))
+                            } label: {
+                                Label("打开存放根目录", systemImage: "folder")
+                            }
+                        }
+
+                        Button {
+                            showPlayerLogSheet = true
+                            Task { await store.loadPlayerLog(workspace: workspaceRoot) }
+                        } label: {
+                            Label("查看 Unity Player.log", systemImage: "doc.text.magnifyingglass")
+                        }
+
+                        Divider()
+
+                        Button {
+                            showFixConfirm = true
+                        } label: {
+                            Label("校验并按需修复（Range）", systemImage: "wrench.and.screwdriver")
+                        }
+                        .disabled(store.isRunningTask || store.isGameRunning || !(store.status?.local.has_manifest ?? store.status?.local.is_svn ?? false))
+
+                        Button(role: .destructive) {
+                            showPurgeConfirm = true
+                        } label: {
+                            Label("清空本地包释放空间…", systemImage: "trash")
+                        }
+                        .disabled(store.isRunningTask || store.isGameRunning || !store.hasLocalFiles)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .frame(width: 24, height: 22)
+                    .help("目录、日志、校验修复与空间清理")
+                }
+            }
+
+            if let msg = store.noticeMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: store.noticeIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(store.noticeIsError ? Color.orange : Color.green)
+                    Text(msg)
+                        .font(.system(size: 11.5))
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        store.noticeMessage = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(HIGIconButtonStyle())
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background((store.noticeIsError ? Color.orange : Color.green).opacity(0.10))
+                Divider()
+            }
+
+            environmentAlerts
+
+            ScrollView {
+                VStack(spacing: Theme.Metric.gap) {
+                    // 仅在同步/修复时出现的全宽实时进度条（唯一「中止」入口）
+                    if store.isRunningTask && !store.currentTaskTitle.contains("启动") {
+                        syncProgressBanner
+                    }
+
+                    HStack(alignment: .top, spacing: Theme.Metric.gap) {
+                        versionCard
+                            .frame(maxWidth: .infinity)
+                        crossoverCard
+                            .frame(width: 320)
+                    }
+                }
+                .padding(Theme.Metric.windowPad)
+            }
+
+            if store.showLogDrawer {
+                logDrawer
+            } else {
+                collapsedLogBar
+            }
+        }
+        .background(Theme.canvasBackground)
+        .onAppear {
+            Task {
+                if store.status == nil {
+                    await store.refreshStatus(workspace: workspaceRoot, alsoFetchRemote: true)
+                } else {
+                    await store.refreshStatus(workspace: workspaceRoot, alsoFetchRemote: false)
+                }
+            }
+        }
+        .sheet(isPresented: $showPlayerLogSheet) {
+            playerLogSheet
+        }
+        .alert("确认校验并修复本地打包目录？", isPresented: $showFixConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("校验并修复", role: .destructive) {
+                Task { await store.syncBuild(workspace: workspaceRoot, revision: store.selectedRevision, fix: true) }
+            }
+        } message: {
+            Text("将逐文件校验 SHA-256，仅对缺失或损坏的文件通过 HTTP Range 精确补齐（无需重下整个 20 GB 包体）。")
+        }
+        .alert("确认清空当前已拉取的打包版？", isPresented: $showPurgeConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("清空并释放空间", role: .destructive) {
+                Task { await store.purgeBuild(workspace: workspaceRoot) }
+            }
+        } message: {
+            Text("将删除 \(store.status?.local.repo_dir ?? "当前分支打包目录") 下的全部已拉取包体和临时缓存以释放硬盘空间。不影响 CrossOver 容器、游戏存档与 P4 源码工作区。")
+        }
+    }
+
+    // MARK: - Environment Alerts
+
+    @ViewBuilder
+    private var environmentAlerts: some View {
+        if let st = store.status {
+            if !st.crossover_installed {
+                alertStrip(
+                    icon: "exclamationmark.triangle.fill",
+                    color: .red,
+                    text: "未在 /Applications/CrossOver.app 检测到 CrossOver，请安装 CrossOver 25/26 后再启动 .exe 打包版。"
+                )
+            }
+            if !st.config_exists {
+                alertStrip(
+                    icon: "doc.badge.ellipsis",
+                    color: .orange,
+                    text: "未在工作区找到 client/dev/tools/qagm/Build/launcher.conf，请先确认「设置」中的工程路径已同步。"
+                )
+            }
+        }
+    }
+
+    private func alertStrip(icon: String, color: Color, text: String) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(color)
+                Text(text)
+                    .font(.system(size: 11.5))
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(color.opacity(0.10))
+            Divider()
+        }
+    }
+
+    // MARK: - Left Card: Clean Version Picker
+
+    private var versionCard: some View {
+        Card(
+            title: "版本列表",
+            icon: "shippingbox.fill",
+            subtitle: "选中任意版本后点右上角即可拉取或增量切换（~20 GB，直写落盘零冗余）"
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                // 紧凑筛选工具条：分支 + 类型 + 搜索
+                HStack(spacing: 8) {
+                    Picker("", selection: $store.selectedBranch) {
+                        if store.branches.isEmpty {
+                            Text(store.selectedBranch).tag(store.selectedBranch)
+                        } else {
+                            ForEach(store.branches) { br in
+                                Text(br.name).tag(br.path)
+                            }
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 110)
+                    .onChange(of: store.selectedBranch) { _, _ in
+                        Task {
+                            await store.refreshStatus(workspace: workspaceRoot, alsoFetchRemote: false)
+                            await store.fetchRevisions(workspace: workspaceRoot)
+                        }
+                    }
+
+                    HIGSegmentBar(
+                        items: LauncherBuildFilter.allCases,
+                        selection: $buildFilter,
+                        title: { $0.label }
+                    )
+
+                    Spacer()
+
+                    HIGSearchField(prompt: "筛选版本号 / CL…", text: $revSearch)
+                        .frame(width: 165)
+                }
+
+                // 版本清单
+                if store.loadingRevisions {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在读取 QAGM 分发服务打包记录…")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 300)
+                } else if filteredRevisions.isEmpty {
+                    HIGEmptyState(
+                        icon: "shippingbox",
+                        title: "暂无可显示的打包版本",
+                        caption: "请确认内网已连通，然后点击右上角刷新图标重新拉取版本列表。"
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 300)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 3) {
+                            ForEach(filteredRevisions) { item in
+                                let selected = (store.selectedRevision == item.revision)
+                                let isLocal = (store.currentLocalRevision == item.revision && store.isInstalled)
+
+                                HStack(spacing: 7) {
+                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(selected ? Color.accentColor : .secondary.opacity(0.5))
+
+                                    Text("r\(item.revision)")
+                                        .font(Theme.mono)
+                                        .fontWeight(selected ? .semibold : .regular)
+                                        .frame(width: 50, alignment: .leading)
+
+                                    if item.isDev {
+                                        Pill(text: "Dev", color: .blue)
+                                    } else if item.isRelease {
+                                        Pill(text: "Rel", color: .green)
+                                    }
+
+                                    if item.isDaily {
+                                        Pill(text: "日版本", color: .red)
+                                    }
+
+                                    if let cl = item.changelist, !cl.isEmpty {
+                                        Text("CL\(cl)")
+                                            .font(Theme.monoSmall)
+                                            .foregroundStyle(.secondary)
+                                    }
+
+                                    Text(item.message)
+                                        .font(Theme.monoSmall)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+
+                                    Spacer(minLength: 6)
+
+                                    if isLocal {
+                                        Pill(text: "当前本地", color: .purple)
+                                    }
+
+                                    Text(item.date)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .higHoverRow(selected: selected, cornerRadius: 6, paintSelected: true)
+                                .onTapGesture {
+                                    store.selectedRevision = item.revision
+                                }
+                            }
+                        }
+                        .padding(4)
+                    }
+                    .frame(minHeight: 300, maxHeight: 380)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.primary.opacity(0.025))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Theme.border, lineWidth: 0.75)
+                    )
+                }
+
+                // 轻量化底栏：存放路径（单行可改）+ 计数
+                HStack(spacing: 8) {
+                    Image(systemName: "internaldrive")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Text(displayStoragePath)
+                        .font(Theme.monoSmall)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Button("更改…") {
+                        pickStorageRoot()
+                    }
+                    .controlSize(.mini)
+                    .disabled(store.isRunningTask)
+
+                    Spacer()
+
+                    if !filteredRevisions.isEmpty {
+                        Text("共 \(filteredRevisions.count) 个版本")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private func pickStorageRoot() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "选择存放目录"
+        if !store.storageRoot.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: store.storageRoot)
+        }
+        if panel.runModal() == .OK, let url = panel.url {
+            store.storageRoot = url.path
+            Task { await store.refreshStatus(workspace: workspaceRoot, alsoFetchRemote: false) }
+        }
+    }
+
+    // MARK: - Right Card: Streamlined CrossOver Runner Config
+
+    private var crossoverCard: some View {
+        Card(
+            title: "CrossOver 运行配置",
+            icon: "hare.fill",
+            subtitle: store.perfPresetSummary
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                // 仅保留最常改的 3 项日常控制
+                HStack(spacing: 8) {
+                    Text("分辨率")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 60, alignment: .leading)
+                    Picker("", selection: $store.windowMode) {
+                        Text("1600×900 窗口（16:9 推荐）").tag("900p")
+                        Text("1280×720 窗口（16:9 极速）").tag("720p")
+                        Text("1920×1080 窗口（2K+ 屏）").tag("1080p")
+                        Text("全屏（16:9 独占）").tag("fullscreen")
+                        Text("跟随游戏默认").tag("native")
+                    }
+                    .labelsHidden()
+                }
+
+                HStack(spacing: 8) {
+                    Text("图形后端")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 60, alignment: .leading)
+                    Picker("", selection: $store.graphicsBackend) {
+                        Text("D3DMetal（推荐）").tag("d3dmetal")
+                        Text("DXMT（纯 DX11）").tag("dxmt")
+                        Text("DXVK（Vulkan）").tag("dxvk")
+                    }
+                    .labelsHidden()
+                }
+
+                Toggle("显示 Metal 性能 HUD（帧率 / GPU 耗时）", isOn: $store.enableMetalHud)
+                    .font(.system(size: 11.5))
+                    .toggleStyle(.checkbox)
+
+                Divider()
+
+                // 低频高级设置折叠，默认已锁定 Apple Silicon 最高帧率档位
+                DisclosureGroup(isExpanded: $showAdvancedPerf) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack(spacing: 6) {
+                            Text("独立容器")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 60, alignment: .leading)
+                            TextField("XYY_Client", text: $store.bottleName)
+                                .font(Theme.monoSmall)
+                                .textFieldStyle(.roundedBorder)
+                            if let bottles = store.status?.bottles, !bottles.isEmpty {
+                                Menu {
+                                    Button("使用独立容器 XYY_Client") { store.bottleName = "XYY_Client" }
+                                    Divider()
+                                    ForEach(bottles, id: \.self) { b in
+                                        Button(b) { store.bottleName = b }
+                                    }
+                                } label: {
+                                    Image(systemName: "chevron.down.circle")
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .menuStyle(.borderlessButton)
+                                .menuIndicator(.hidden)
+                                .frame(width: 22, height: 20)
+                                .help("选择已有 CrossOver 容器")
+                            }
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("Unity API")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 60, alignment: .leading)
+                            Picker("", selection: $store.unityGfxApi) {
+                                Text("自动（默认）").tag("auto")
+                                Text("强制 DX11").tag("d3d11")
+                                Text("强制 DX12").tag("d3d12")
+                            }
+                            .labelsHidden()
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Toggle("MSync 原生同步（WINEMSYNC=1）", isOn: $store.enableMSync)
+                            Toggle("MetalFX 超分加速", isOn: $store.enableMetalFX)
+                                .disabled(store.graphicsBackend != "d3dmetal")
+                            Toggle("Rosetta AVX2 指令加速", isOn: $store.enableAVX)
+                            Toggle("Retina 2x 高分（关闭更流畅）", isOn: $store.highResMode)
+                        }
+                        .font(.system(size: 11))
+                        .toggleStyle(.checkbox)
+
+                        TextField("附加参数（如 -popupwindow）", text: $store.extraArgs)
+                            .font(Theme.monoSmall)
+                            .textFieldStyle(.roundedBorder)
+
+                        HStack {
+                            Spacer()
+                            Button("恢复最高性能默认") {
+                                store.applyBestPerformancePreset()
+                            }
+                            .controlSize(.mini)
+                        }
+                    }
+                    .padding(.top, 8)
+                } label: {
+                    Text("高级容器与性能参数")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+
+                Text("启动后可切到「QA 御令台 (⌘5)」直连 127.0.0.1:8790 联调。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // MARK: - Live Sync Progress Banner (Single Cancel Point)
+
+    private var syncProgressBanner: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(store.progressStage.isEmpty ? store.currentTaskTitle : store.progressStage)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+                Spacer()
+                Text(store.progressDetailText)
+                    .font(Theme.monoSmall)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Button("中止") {
+                    store.cancelActiveTask()
+                }
+                .controlSize(.mini)
+            }
+
+            if let frac = store.progressFraction {
+                ProgressView(value: frac, total: 1.0)
+                    .progressViewStyle(.linear)
+                    .tint(.accentColor)
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+            }
+
+            if !store.progressCurrentFile.isEmpty {
+                Text(store.progressCurrentFile)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.accentColor.opacity(0.07))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.75)
+        )
+    }
+
+    // MARK: - Collapsible Log Drawer
+
+    private var collapsedLogBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { store.showLogDrawer = true }
+                } label: {
+                    Label("日志（\(store.logs.count)）", systemImage: "chevron.up")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                if let msg = store.lastMessage {
+                    Text(msg)
+                        .font(.system(size: 11))
+                        .foregroundStyle(store.lastSuccess == false ? Color.red : .secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(Theme.cardBackground)
+        }
+    }
+
+    private var logDrawer: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(Theme.border)
+                .frame(height: 1)
+                .overlay(
+                    Rectangle()
+                        .fill(Color.clear)
+                        .frame(height: 8)
+                        .contentShape(Rectangle())
+                        .onHover { inside in
+                            if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 2)
+                                .onChanged { value in
+                                    let base = logDragStartHeight ?? logDrawerHeight
+                                    logDragStartHeight = base
+                                    logDrawerHeight = min(max(base - value.translation.height, 110), 420)
+                                }
+                                .onEnded { _ in logDragStartHeight = nil }
+                        )
+                )
+
+            HStack(spacing: 8) {
+                Image(systemName: "terminal")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Text("拉取与启动日志")
+                    .font(.system(size: 11.5, weight: .semibold))
+                if store.isRunningTask {
+                    ProgressView().controlSize(.mini)
+                    Text(store.currentTaskTitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else if let msg = store.lastMessage {
+                    Text("· \(msg)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(store.lastSuccess == false ? Color.red : .secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Button("清空") { store.clearLogs() }
+                    .controlSize(.mini)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { store.showLogDrawer = false }
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10.5))
+                }
+                .buttonStyle(HIGIconButtonStyle())
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Theme.cardBackground)
+
+            Divider()
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        if store.logs.isEmpty {
+                            Text("（暂无日志 · 选中版本后点击右上角拉取即可开始）")
+                                .font(Theme.monoSmall)
+                                .foregroundStyle(.secondary)
+                                .padding(8)
+                        } else {
+                            ForEach(store.logs) { entry in
+                                HStack(alignment: .top, spacing: 6) {
+                                    Text("[\(entry.ts)]")
+                                        .font(Theme.monoSmall)
+                                        .foregroundStyle(.secondary)
+                                    Text(entry.message)
+                                        .font(Theme.monoSmall)
+                                        .foregroundStyle(entry.color)
+                                        .textSelection(.enabled)
+                                }
+                                .id(entry.id)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                }
+                .onChange(of: store.logs.count) { _, _ in
+                    if let last = store.logs.last {
+                        proxy.scrollTo(last.id, anchor: .bottom)
+                    }
+                }
+            }
+            .frame(height: logDrawerHeight)
+            .background(Theme.canvasBackground)
+        }
+    }
+
+    // MARK: - Player.log Sheet
+
+    private var playerLogSheet: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label("CrossOver 容器内 Unity Player.log", systemImage: "doc.text.magnifyingglass")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                if !store.playerLogPath.isEmpty {
+                    Button("在访达显示") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: store.playerLogPath)])
+                    }
+                    .controlSize(.small)
+                }
+                Button("刷新") {
+                    Task { await store.loadPlayerLog(workspace: workspaceRoot) }
+                }
+                .controlSize(.small)
+                Button("关闭") { showPlayerLogSheet = false }
+                    .controlSize(.small)
+            }
+            .padding(12)
+            Divider()
+            ScrollView {
+                Text(store.playerLogContent)
+                    .font(Theme.monoSmall)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .padding(12)
+            }
+        }
+        .frame(width: 760, height: 500)
+    }
+}

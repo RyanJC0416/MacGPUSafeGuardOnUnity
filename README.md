@@ -2,7 +2,7 @@
 
 macOS（Apple Silicon / Metal）上的《逍遥游》Unity 全流程原生工作台：集成了 **Metal / 跨平台 6 模块工程适配**、**卡死监控 Watchdog**、**灵枢原生导表与 BinTools 监听**、**原生提交工具**、**TAPD 看板与置顶浮窗**、**原生 QA 御令台（QAGM）**与**原生 PSP 服务器版本工具**。
 
-**当前版本**: v2.16.1 · 同事上手看 [ONBOARDING.md](ONBOARDING.md) · [Releases](https://github.com/RyanJC0416/XYY_Mac_Helper/releases) · 详细变更见 [CHANGELOG.md](CHANGELOG.md)
+**当前版本**: v2.17.0 · 同事上手看 [ONBOARDING.md](ONBOARDING.md) · [Releases](https://github.com/RyanJC0416/XYY_Mac_Helper/releases) · 详细变更见 [CHANGELOG.md](CHANGELOG.md)
 
 ---
 
@@ -125,6 +125,7 @@ bash kill-unity.sh --no-snapshot
 
 | 版本 | 要点 |
 |---|---|
+| **v2.17.0** | 新增原生 **打包版客户端（`⌘7`）**：对接 QAGM HTTP 分发协议（6 路 Keep-Alive 合并 Range 直写，跳过历史包碎片冗余，支持差分更新、校验 Range 修复与清空释放空间）+ CrossOver Apple Silicon 高性能一键拉起（D3DMetal + MetalFX + MSync + AVX2）+ 修复侧栏切换按钮双框样式 |
 | **v2.16.1** | **PSP 锁服完整修复**（对齐 `{p4user}_{hostname}@{ip}`、15 秒静默心跳续锁、断开自动释放与占用者直显）+ **修复打包签名静默失败**（`/tmp` 清理扩展属性后正式签名绑定 `Info.plist` 与 `BundleIdentifier`，解决 macOS Sequoia 本地网络权限无法生效问题） |
 | **v2.16.0** | 原生 **PSP 服务器版本工具**（OpenSSH 复用锁服、MD5 增量上传、原生地形合并、版本更新与角色存档）+ 提交工具冲突二次勾选 Force Get（支持不备份直覆）+ 全应用 Apple macOS HIG 悬浮反馈体系 + 关联 TAPD 改为直接替换描述 |
 | **v2.15.0** | 原生 **QA 御令台（QAGM）** 7 大调试模块与独立置顶窗；补齐 `NSLocalNetworkUsageDescription` 本地网络权限声明 |

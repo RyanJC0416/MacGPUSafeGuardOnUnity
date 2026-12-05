@@ -1,5 +1,16 @@
 # XYY_Mac_Helper Changelog
 
+## v2.17.0 - 2026-12-06 - 原生打包版客户端（QAGM HTTP 分发 + CrossOver 高性能跑测）
+
+- **原生打包版客户端（`Resources/launcher/xyy_launcher.py` / `Sources/LauncherClient.swift` / `Sources/Views/LauncherView.swift`，`⌘7`）**：
+  - **零硬编码对接 QAGM HTTP 分发服务**：运行时动态读取工作区 `client/dev/tools/qagm/Build/launcher.conf`，完整兼容 `branches.json` / `latest.json` / `versions.json` / `manifest.tsv` / `diff-r*.tsv` 协议，无需安装 `svn`，且无 `.svn` 双倍硬盘冗余。
+  - **智能合并 Range 流式直写**：按 256 KB 间隙自动合并同一包内有效文件区间，6 路 `HTTP/1.1 Keep-Alive` 并发流式落盘并逐文件 SHA-256 原子替换，自动跳过历史包碎片死字节（20 GB 级包体无需囤积临时 `.pack`，中断后下次自动校验复用续传）。
+  - **全链路运维与空间管理**：提供实时线性进度条（阶段、百分比、GB/MB、瞬时 MB/s、ETA、当前文件与唯一中止入口）、SHA-256 校验与 HTTP Range 按需修复、带路径安全校验与二次确认的「清空释放空间」功能（默认存放于本机非 iCloud 路径 `~/Games/XYY_Client_Builds`）。
+  - **CrossOver Apple Silicon 最高性能档位跑测**：自动初始化独立 `win11_64` 容器 `XYY_Client`，默认配置 `D3DMetal` + `MetalFX` + `MSync` + `Rosetta AVX2` + `RetinaMode=N` + 标准 16:9 分辨率（含 `visibleFrame` 等比防压扁保护与 1.5 秒早期闪退日志回显），并支持容器内 `Player.log` 直查与强杀。
+  - **精简 macOS 原生 UX**：顶栏唯一智能拉取/更新按钮与启动按钮，低频维护项统一收口至 `···` 菜单，右侧高级容器参数折叠展示，日志抽屉空闲折叠、执行时自动展开。
+- **主窗口样式修复（`Sources/Views/MainWindow.swift`）**：
+  - 将全局 `.buttonStyle(HIGPushButtonStyle())` 下沉到 `sidebar` 与 `detailContent` 内部，修复 `NavigationSplitView` 原生侧栏切换按钮出现双层边框的视觉问题。
+
 ## v2.16.1 - 2026-12-05 - PSP 锁服心跳续期修复与规范化代码签名
 
 - **PSP 服务器锁服完整修复（`Resources/psp/xyy_psp.py` / `Sources/PspClient.swift` / `Sources/Views/PspView.swift`）**：
