@@ -1,6 +1,6 @@
 # XYY_Mac_Helper
 
-macOS（Apple Silicon / Metal）上的《逍遥游》Unity 全流程原生工作台：集成了 **Metal / 跨平台 6 模块工程适配**、**卡死监控 Watchdog**、**灵枢原生导表与 BinTools 监听**、**原生提交工具**、**TAPD 看板与置顶浮窗**、**原生 QA 御令台（QAGM）**与**原生 PSP 服务器版本工具**。
+macOS（Apple Silicon / Metal）上的《逍遥游》Unity 全流程原生工作台：集成了 **Metal / 跨平台 6 模块工程适配**、**卡死监控 Watchdog**、**灵枢原生导表与 BinTools 监听**、**原生提交工具**、**TAPD 看板与置顶浮窗**、**原生 QA 御令台（QAGM）**、**原生 PSP 服务器版本工具**与**打包版客户端（QAGM 分发 + CrossOver 跑测）**。
 
 **当前版本**: v2.17.0 · 同事上手看 [ONBOARDING.md](ONBOARDING.md) · [Releases](https://github.com/RyanJC0416/XYY_Mac_Helper/releases) · 详细变更见 [CHANGELOG.md](CHANGELOG.md)
 
@@ -8,7 +8,7 @@ macOS（Apple Silicon / Metal）上的《逍遥游》Unity 全流程原生工作
 
 ## 工作台功能一览（统一 Apple macOS HIG 导航）
 
-采用单一两栏 `NavigationSplitView` 工作台（支持 `⌘1`–`⌘7` 与 `⌘,` 快捷键切换、全应用统一 macOS HIG 悬浮反馈）及独立置顶 **TAPD 浮窗 / QA 御令台 / PSP 服务器版本** 窗口：
+采用单一两栏 `NavigationSplitView` 工作台（支持 `⌘1`–`⌘8` 与 `⌘,` 快捷键切换、全应用统一 macOS HIG 悬浮反馈）及独立置顶 **TAPD 浮窗 / QA 御令台 / PSP 服务器版本** 窗口：
 
 ### 1. 总览与守护（`⌘1`）
 
@@ -44,7 +44,13 @@ macOS（Apple Silicon / Metal）上的《逍遥游》Unity 全流程原生工作
 - **零依赖原生 SSH/资源同步引擎（`Resources/psp/xyy_psp.py` / `Sources/PspClient.swift` / `PspView.swift`）**：不再依赖 CrossOver/Wine，基于 macOS 原生 OpenSSH `ControlMaster` 复用连接与 `SSH_ASKPASS` 安全鉴权，运行时动态读取工作区 `Server.xml` / `Command.xml` / `ButtonCfg.xml` / `ResPathCfg.xml` / `OtherCfg.xml` / `version.cnf`。
 - **4 大工作分区与独立置顶窗**：可搜索服务器选择器、15 秒自动心跳续锁（`{p4user}_{hostname}@{ip}` 对齐原版格式，顶栏直显占用者与断开自动释放）；**服务与资源**（启停/暴力启停、纯 Python 原生地形 `split → combine` 合并、结构校验、MD5/XML 去噪增量 `tar.gz` 上传与配表热更/重启、动态 `ButtonCfg.xml` 快捷按钮）；**版本更新**（Trunk/Branch/Res 分类、不删档/删档/自动上传/热更新）；**角色与时间**（存档拷贝粘贴、改服时间、日志压缩、清库）与**终端命令**（带二次确认与本地审计日志）。
 
-### 7. Mac 适配（`⌘7`）
+### 7. 打包版客户端（`⌘7`）
+
+- **原生 QAGM HTTP 分发客户端（`Resources/launcher/xyy_launcher.py` / `Sources/LauncherClient.swift` / `LauncherView.swift`）**：运行时动态读取工作区 `client/dev/tools/qagm/Build/launcher.conf`（零硬编码地址或凭据），完整对接 QAGM 分发服务（`branches.json` / `latest.json` / `versions.json` / `manifest.tsv` / `diff-r*.tsv`），无需 `svn`，且无 `.svn` 双倍空间占用。
+- **智能合并 Range 流式直写**：按 256 KB 间隙自动合并同一 `.pack` 内有效文件区间，6 路 `HTTP/1.1 Keep-Alive` 并发直写落盘并逐文件 SHA-256 原子校验，自动跳过历史包碎片死字节（20 GB 级客户端无需囤积临时包，中断后自动校验复用续传）；支持 SHA-256 校验 + HTTP Range 单文件精确修复与「清空释放空间」（默认存放在本机非 iCloud 路径 `~/Games/XYY_Client_Builds`）。
+- **CrossOver Apple Silicon 高性能一键跑测**：自动初始化独立 `win11_64` 容器 `XYY_Client`，默认启用 `D3DMetal` + `MetalFX` + `MSync` + `Rosetta AVX2` + `RetinaMode=N` 与标准 16:9 分辨率（带屏幕可用区等比防压扁保护与 1.5 秒启动闪退回显），支持容器内 `Player.log` 直查与强杀。
+
+### 8. Mac 适配（`⌘8`）
 
 按 **6 大模块**分组托管工程跨平台兼容，主操作按钮置顶，支持关键词搜索、待处理筛选与模块智能折叠（有差异/未进 CL/冲突自动展开，全部就绪自动收起）；所有文件只 `checkout` 进指定 CL，**绝不执行 `p4 submit`**：
 
@@ -57,7 +63,7 @@ macOS（Apple Silicon / Metal）上的《逍遥游》Unity 全流程原生工作
 | **Wwise 音频系统** | 3 个文件（4 处规则）：Mac SoundBank 路径回退至 `Windows` 资源目录与平台分支兼容 |
 | **Unity MCP 集成** | 2 个文件（9 处规则）：原生拉起 `McpServer.dll`（含 `DOTNET_ROLL_FORWARD=Major`）与 Antigravity 一键部署 |
 
-### 8. 设置与自动更新（`⌘,`）
+### 9. 设置与自动更新（`⌘,`）
 
 - Unity 工程与 Editor 路径配置、Perforce 连接与注入 CL 选择、监控快照与 Unity 临时文件一键清理、GitHub Releases 一键应用内自动更新（App 须放在 `/Applications/`）。
 
@@ -67,7 +73,7 @@ macOS（Apple Silicon / Metal）上的《逍遥游》Unity 全流程原生工作
 
 ### 方式一：下载安装包（推荐）
 
-从 [Releases](https://github.com/RyanJC0416/XYY_Mac_Helper/releases/latest) 下载 `XYY_Mac_Helper.app.zip`，解压后将 `XYY_Mac_Helper.app` **拖入 `/Applications/`**（不在此目录会触发 macOS App Translocation，导致无法应用内自动更新）。首次打开如遇提示，可右键 → 打开；若访问局域网服务（ShareServer / PSP 私服）提示离线或拦截，请在「系统设置 → 隐私与安全性 → 本地网络」开启 `XYY_Mac_Helper`。
+从 [Releases](https://github.com/RyanJC0416/XYY_Mac_Helper/releases/latest) 下载 `XYY_Mac_Helper.app.zip`，解压后将 `XYY_Mac_Helper.app` **拖入 `/Applications/`**（不在此目录会触发 macOS App Translocation，导致无法应用内自动更新）。首次打开如遇提示，可右键 → 打开；若访问局域网服务（ShareServer / PSP 私服 / QAGM 分发服务）提示离线或拦截，请在「系统设置 → 隐私与安全性 → 本地网络」开启 `XYY_Mac_Helper`。
 
 ### 方式二：从源码编译
 
@@ -89,6 +95,7 @@ cp -R XYY_Mac_Helper.app /Applications/
 ├── tapd/                    # TAPD OAuth Token (0600) 与缓存
 ├── qagm/                    # QAGM 本地预设、传送书签与会话日志
 ├── psp/                     # PSP 上次选服状态与写操作审计日志
+├── launcher/                # 打包版客户端状态与 CrossOver 启动日志
 ├── submit_backups/          # 回退/一致性守卫/Force Get 自动备份
 ├── snapshots/               # 卡死监控与手动 kill 诊断快照
 ├── watchdog/watchdog.log    # Watchdog 日志
@@ -104,6 +111,7 @@ XYY_Mac_Helper.app/Contents/Resources/
 ├── exporter/                # 原生导表核心与 MCP 服务
 ├── submit/                  # 原生提交核心引擎
 ├── psp/                     # 原生 PSP SSH/资源同步引擎
+├── launcher/                # 原生打包版 QAGM HTTP 分发与 CrossOver 引擎
 └── watchdog.sh.tmpl         # 卡死监控脚本模板
 ```
 
