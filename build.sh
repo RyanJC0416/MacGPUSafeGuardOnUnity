@@ -78,7 +78,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>CFBundleDisplayName</key><string>XYY_Mac_Helper</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>2.16.0</string>
+    <key>CFBundleShortVersionString</key><string>2.16.1</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -110,8 +110,24 @@ cat > "$APP/Contents/Resources/entitlements.plist" <<EOF
 </plist>
 EOF
 
-echo "Ad-hoc signing…"
-codesign --force --sign - --entitlements "$APP/Contents/Resources/entitlements.plist" "$APP" 2>/dev/null || \
-  codesign --force --sign - "$APP" 2>/dev/null || true
+echo "Signing in clean staging dir…"
+# iCloud Drive attaches FinderInfo/provenance xattrs that make codesign fail with
+# "resource fork, Finder information, or similar detritus not allowed", leaving
+# the app linker-signed with unbound Info.plist (breaking macOS Local Network privacy).
+STAGE_DIR="$(mktemp -d /tmp/xyy-codesign.XXXXXX)"
+STAGE_APP="$STAGE_DIR/$APP"
+ditto --norsrc "$APP" "$STAGE_APP"
+xattr -cr "$STAGE_APP"
+if [ -f "$STAGE_APP/Contents/Resources/xyy-pinfo" ]; then
+  codesign --force --sign - "$STAGE_APP/Contents/Resources/xyy-pinfo"
+fi
+codesign --force --sign - \
+  --identifier "$BUNDLE_ID" \
+  --entitlements "$STAGE_APP/Contents/Resources/entitlements.plist" \
+  "$STAGE_APP"
+codesign --verify --strict "$STAGE_APP"
+rm -rf "$APP"
+ditto --norsrc "$STAGE_APP" "$APP"
+rm -rf "$STAGE_DIR"
 
 echo "Built: $APP ($(du -sh "$APP" | cut -f1))"

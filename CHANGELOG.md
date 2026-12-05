@@ -1,5 +1,14 @@
 # XYY_Mac_Helper Changelog
 
+## v2.16.1 - 2026-12-05 - PSP 锁服心跳续期修复与规范化代码签名
+
+- **PSP 服务器锁服完整修复（`Resources/psp/xyy_psp.py` / `Sources/PspClient.swift` / `Sources/Views/PspView.swift`）**：
+  - 锁标识对齐原版 `PSP_CS.exe` 的 `{p4user}_{hostname}@{ip}` 格式，并正确解析 `./lock-privsvr` 退出码 `1` 返回的实际占用者。
+  - 新增 `lock-renew` 轻量续锁子命令与 **15 秒静默心跳续期**（复用 OpenSSH `ControlMaster` 维持服务端 30 秒租约，不打断进行中的上传/更新任务）；普通状态刷新回读真实 `lockfile` 剩余时长，断开/切服自动释放本机锁。
+  - 顶栏副标题与状态胶囊明确区分「已锁服 · 自动续期」「已被 `<占用者>` 锁定」「未锁服」，锁服被拒时弹出错误提示而非误报连接成功。
+- **修复构建脚本签名静默失败（`build.sh`）**：
+  - 改为在 `/tmp` 干净目录用 `ditto --norsrc` 与 `xattr -cr` 清除扩展属性后再执行 `codesign` 并强制 `codesign --verify --strict`，修复此前因扩展属性导致的静默签发失败（`Info.plist=not bound` / `linker-signed`），确保 macOS Sequoia 本地网络权限可正确绑定至 `local.tools.xyy-mac-helper`。
+
 ## v2.16.0 - 2026-12-04 - 原生 PSP 服务器版本工具、原生 QA 御令台、提交工具拉新重构与全局 HIG 悬浮体验
 
 - **原生 PSP 服务器版本工具（`Resources/psp/xyy_psp.py` / `Sources/PspClient.swift` / `Sources/Views/PspView.swift`，`⌘6` + 独立置顶窗）**：

@@ -48,6 +48,7 @@ struct PspStatusSnapshot: Codable, Equatable, Sendable {
     let server: String
     let connected: Bool
     let locked: Bool
+    let lock_owner: String
     let lock_message: String
     let service_state: String
     let status_raw: String
@@ -56,6 +57,14 @@ struct PspStatusSnapshot: Codable, Equatable, Sendable {
     let res_uploaded: Bool
     let local_cur_version: String
     let message: String?
+}
+
+struct PspLockRenewResult: Codable, Sendable {
+    let success: Bool
+    let locked: Bool
+    let lock_owner: String
+    let lock_user: String
+    let lock_message: String
 }
 
 struct PspVersionItem: Codable, Identifiable, Hashable, Sendable {
@@ -109,6 +118,7 @@ private struct PspStreamEnvelope: Decodable {
     let server: String?
     let connected: Bool?
     let locked: Bool?
+    let lock_owner: String?
     let lock_message: String?
     let service_state: String?
     let status_raw: String?
@@ -158,6 +168,7 @@ final class PspBridge: @unchecked Sendable {
             proc.arguments = args
             let outPipe = Pipe()
             let errPipe = Pipe()
+            proc.standardInput = FileHandle.nullDevice
             proc.standardOutput = outPipe
             proc.standardError = errPipe
             try proc.run()
@@ -253,6 +264,7 @@ final class PspStore: ObservableObject {
     @Published var status: PspStatusSnapshot? = nil
     @Published var isConnected: Bool = false
     @Published var isLocked: Bool = false
+    @Published var lockOwner: String = ""
     @Published var lockMessage: String = ""
     @Published var serviceState: String = "unknown"
 
@@ -276,6 +288,9 @@ final class PspStore: ObservableObject {
 
     private let bridge = PspBridge()
     private var noticeTask: Task<Void, Never>?
+    private var lockHeartbeatTask: Task<Void, Never>?
+    private var activeWorkspace: String = ""
+    private var lastAttemptedLock: Bool = false
     private static let maxLogs = 600
 
     var selectedServer: PspServerInfo? {
@@ -341,11 +356,30 @@ final class PspStore: ObservableObject {
         }
     }
 
+    func switchServer(to serverName: String, workspace: String) async {
+        let prev = selectedServerName
+        stopLockHeartbeat()
+        if !prev.isEmpty && prev != serverName && isLocked {
+            // Best-effort release previous server lock so others don't wait 30s
+            _ = try? await bridge.runJSON(PspSimpleResult.self, workspace: workspace, subcommandArgs: ["disconnect", "--server", prev, "--json"])
+        }
+        selectedServerName = serverName
+        isConnected = false
+        isLocked = false
+        lockOwner = ""
+        lockMessage = ""
+        serviceState = "unknown"
+        versions = []
+        await connectAndStatus(workspace: workspace, lock: true)
+    }
+
     func connectAndStatus(workspace: String, lock: Bool) async {
         guard !selectedServerName.isEmpty else {
             showNotice("请先选择一台目标服务器", isError: true)
             return
         }
+        activeWorkspace = workspace
+        lastAttemptedLock = lock
         let srv = selectedServerName
         var args = ["status", "--server", srv, "--stream"]
         if lock { args.append("--lock") }
@@ -355,7 +389,9 @@ final class PspStore: ObservableObject {
             args: args
         )
         if !ok {
+            stopLockHeartbeat()
             isConnected = false
+            isLocked = false
             serviceState = "unknown"
         }
     }
@@ -363,13 +399,61 @@ final class PspStore: ObservableObject {
     func disconnect(workspace: String) async {
         guard !selectedServerName.isEmpty else { return }
         let srv = selectedServerName
+        stopLockHeartbeat()
         _ = try? await bridge.runJSON(PspSimpleResult.self, workspace: workspace, subcommandArgs: ["disconnect", "--server", srv, "--json"])
         isConnected = false
         isLocked = false
+        lockOwner = ""
         lockMessage = ""
         serviceState = "unknown"
         status = nil
-        showNotice("已断开 \(srv) SSH 复用连接", isError: false)
+        showNotice("已断开 \(srv) 并释放锁", isError: false)
+    }
+
+    private func startLockHeartbeat(workspace: String, server: String) {
+        guard !workspace.isEmpty, !server.isEmpty else { return }
+        lockHeartbeatTask?.cancel()
+        // Server's `./lock-privsvr` grants a 30s lease; renew silently every 15s over ControlMaster
+        lockHeartbeatTask = Task { [weak self] in
+            var consecutiveErrors = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled, let self else { break }
+                guard self.isLocked, self.isConnected, self.selectedServerName == server else { break }
+                do {
+                    let res = try await self.bridge.runJSON(
+                        PspLockRenewResult.self,
+                        workspace: workspace,
+                        subcommandArgs: ["lock-renew", "--server", server, "--json"]
+                    )
+                    guard !Task.isCancelled, self.selectedServerName == server else { break }
+                    consecutiveErrors = 0
+                    self.isLocked = res.locked
+                    self.lockOwner = res.lock_owner
+                    self.lockMessage = res.lock_message
+                    if !res.locked {
+                        self.appendLog(level: "WARN", message: "锁服心跳续期失败：\(res.lock_message)")
+                        self.showNotice("服务器锁已失效：\(res.lock_message)", isError: true)
+                        break
+                    }
+                } catch {
+                    consecutiveErrors += 1
+                    if consecutiveErrors >= 2 {
+                        guard !Task.isCancelled, self.selectedServerName == server else { break }
+                        self.isLocked = false
+                        self.lockMessage = "续锁异常：\(error.localizedDescription)"
+                        self.appendLog(level: "WARN", message: "锁服心跳连续失败，已标记为未锁服：\(error.localizedDescription)")
+                        self.showNotice("锁服续期失败，请重新点击「重连锁服」", isError: true)
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private func stopLockHeartbeat() {
+        lockHeartbeatTask?.cancel()
+        lockHeartbeatTask = nil
     }
 
     // MARK: - Service & Upload & Combine
@@ -556,6 +640,7 @@ final class PspStore: ObservableObject {
                 server: env.server ?? selectedServerName,
                 connected: env.connected ?? true,
                 locked: env.locked ?? isLocked,
+                lock_owner: env.lock_owner ?? lockOwner,
                 lock_message: env.lock_message ?? lockMessage,
                 service_state: env.service_state ?? "unknown",
                 status_raw: env.status_raw ?? "",
@@ -567,11 +652,15 @@ final class PspStore: ObservableObject {
             )
             self.status = snap
             self.isConnected = snap.connected
-            if let lk = env.locked, !(env.lock_message ?? "").isEmpty {
-                self.isLocked = lk
-                self.lockMessage = env.lock_message ?? ""
-            }
+            self.isLocked = snap.locked
+            self.lockOwner = snap.lock_owner
+            self.lockMessage = snap.lock_message
             self.serviceState = snap.service_state
+            if snap.locked {
+                startLockHeartbeat(workspace: activeWorkspace, server: snap.server)
+            } else {
+                stopLockHeartbeat()
+            }
         case "result":
             isRunning = false
             currentTaskTitle = ""
@@ -582,7 +671,9 @@ final class PspStore: ObservableObject {
             if let st = env.service_state, !st.isEmpty {
                 serviceState = st
             }
-            showNotice(msg, isError: !ok)
+            let lockFailed = lastAttemptedLock && (env.locked == false)
+            lastAttemptedLock = false
+            showNotice(msg, isError: !ok || lockFailed)
         default:
             break
         }

@@ -19,6 +19,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -345,14 +346,37 @@ def save_state(state: dict[str, Any]) -> None:
         pass
 
 
-def resolve_lock_username() -> str:
-    """Resolve user identifier for `./lock-privsvr {user_name}` (prefer P4USER, then macOS USER)."""
+def _detect_local_ip(target_ip: str = "") -> str:
+    """Resolve local IPv4 on the route toward target_ip without sending packets."""
+    probe = (target_ip or "").strip() or "192.168.1.1"
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect((probe, 80))
+        ip = s.getsockname()[0]
+        if ip and not ip.startswith("127."):
+            return ip
+    except Exception:
+        pass
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+    return ""
+
+
+def _resolve_p4_user() -> str:
     p4user = (os.environ.get("P4USER") or "").strip()
     if p4user:
         return p4user
     try:
-        p4bin = shutil.which("p4") or "/opt/homebrew/bin/p4"
-        if os.path.isfile(p4bin):
+        p4bin = shutil.which("p4")
+        if not p4bin:
+            for cand in ("/opt/homebrew/bin/p4", "/usr/local/bin/p4"):
+                if os.path.isfile(cand):
+                    p4bin = cand
+                    break
+        if p4bin and os.path.isfile(p4bin):
             out = subprocess.check_output(
                 [p4bin, "set", "-q", "P4USER"],
                 stdin=subprocess.DEVNULL,
@@ -368,6 +392,16 @@ def resolve_lock_username() -> str:
     except Exception:
         pass
     return (os.environ.get("USER") or os.environ.get("LOGNAME") or "mac_user").strip()
+
+
+def resolve_lock_username(target_ip: str = "") -> str:
+    """Resolve `{p4user}_{hostname}@{ip}` identifier matching original PSP_CS lock-privsvr."""
+    user = _resolve_p4_user()
+    host = (socket.gethostname() or "Mac").split(".")[0].strip() or "Mac"
+    ip = _detect_local_ip(target_ip)
+    raw = f"{user}_{host}@{ip}" if ip else f"{user}_{host}"
+    # lock-privsvr checks `[ $# -ne 1 ]`, so strip any whitespace/shell chars
+    return re.sub(r"[^A-Za-z0-9._@-]", "_", raw)
 
 
 # ---------------------------------------------------------------------------
@@ -688,16 +722,49 @@ def parse_version_info(raw_text: str) -> dict[str, Any]:
     }
 
 
-def parse_lock_result(code: int, raw_text: str, user_name: str) -> tuple[bool, str]:
+def parse_lock_result(code: int, raw_text: str, user_name: str) -> tuple[bool, str, str]:
+    """Parse `./lock-privsvr {user_name}` output -> (locked_by_me, display_msg, lock_owner)."""
     txt = (raw_text or "").strip()
+    first_line = next((ln.strip() for ln in txt.splitlines() if ln.strip()), "")
     low = txt.lower()
+    if code == 1 and first_line and not first_line.startswith("错误"):
+        # Server's lock-privsvr prints `${locker}` and exits 1 when held by another identity
+        return False, f"已被 {first_line} 锁定", first_line
     if code != 0:
-        return False, txt or f"锁服失败 (exit={code})"
+        return False, txt or f"锁服失败 (exit={code})", ""
     if "fail" in low or "error" in low or "被占用" in txt or "locked by" in low:
         if user_name and user_name.lower() in low and ("locked by" in low or "已锁" in txt):
-            return True, txt
-        return False, txt
-    return True, txt or f"已锁定给 {user_name}"
+            return True, txt, user_name
+        return False, txt, ""
+    return True, txt or f"已锁定 ({user_name})", user_name
+
+
+def read_lockfile_state(ssh: PspSshSession, home_path: str, user_name: str) -> tuple[bool, str, str]:
+    """Read real remote lockfile + server epoch -> (locked_by_me, display_msg, lock_owner)."""
+    script = (
+        f"cd {shlex.quote(home_path)} && "
+        "if [ -f lockfile ]; then "
+        "echo __HAS_LOCK__; head -n 1 lockfile; tail -n 1 lockfile; "
+        "else echo __NO_LOCK__; fi; date +%s"
+    )
+    code, out, _ = ssh.run(script, timeout=15)
+    if code != 0:
+        return False, "", ""
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    try:
+        if "__HAS_LOCK__" in lines:
+            idx = lines.index("__HAS_LOCK__")
+            locker = lines[idx + 1]
+            expire = int(lines[idx + 2])
+            now = int(lines[idx + 3])
+            ttl = expire - now
+            if ttl > 0 and locker:
+                if locker == user_name:
+                    return True, f"已锁定 ({locker}，剩 {ttl}s)", locker
+                return False, f"已被 {locker} 锁定（剩 {ttl}s）", locker
+    except (IndexError, ValueError):
+        pass
+    return False, "未锁服", ""
 
 
 def classify_version(ver: str) -> str:
@@ -1041,7 +1108,7 @@ def op_config(psp_dir: str) -> dict[str, Any]:
         "psp_dir_exists": os.path.isdir(psp_dir),
         "project_name": psp_cfg["project_name"],
         "cur_version": psp_cfg["cur_version"],
-        "lock_user": resolve_lock_username(),
+        "lock_user": resolve_lock_username(servers[0]["ssh_ip"] if servers else ""),
         "last_server": state.get("last_server") or (servers[0]["name"] if servers else ""),
         "servers": [public_server_view(s) for s in servers],
         "buttons": buttons,
@@ -1059,18 +1126,21 @@ def op_status(
 ) -> dict[str, Any]:
     ssh = PspSshSession(server)
     try:
-        user_name = resolve_lock_username()
+        user_name = resolve_lock_username(server["ssh_ip"])
         locked = False
         lock_msg = ""
+        lock_owner = ""
         if do_lock and "lock-privsvr" in commands:
             emitter.log("INFO", f"正在连接并锁定服务器 {server['name']}（用户：{user_name}）…")
             lc_cmd = render_command(commands, "lock-privsvr", server["ssh_home"], user_name=user_name)
             code, out, err = ssh.run(lc_cmd, timeout=30)
-            locked, lock_msg = parse_lock_result(code, (out + "\n" + err).strip(), user_name)
+            locked, lock_msg, lock_owner = parse_lock_result(code, (out + "\n" + err).strip(), user_name)
             emitter.log("OK" if locked else "WARN", f"锁服结果：{lock_msg}")
             state = load_saved_state(psp_dir)
             state["last_server"] = server["name"]
             save_state(state)
+        else:
+            locked, lock_msg, lock_owner = read_lockfile_state(ssh, server["ssh_home"], user_name)
 
         st_cmd = render_command(commands, "status", server["ssh_home"])
         _, st_out, st_err = ssh.run(st_cmd, timeout=30)
@@ -1082,11 +1152,18 @@ def op_status(
         ver_info = parse_version_info((ver_out + "\n" + ver_err).strip())
 
         psp_cfg = load_psp_cfg(psp_dir)
+        if do_lock and not locked:
+            summary_msg = f"已连接 {server['name']}，但锁服失败：{lock_msg}"
+        elif locked:
+            summary_msg = f"已连接并锁定 {server['name']} · 服务：{service_state}"
+        else:
+            summary_msg = f"已连接 {server['name']} · 服务：{service_state}"
         snap = {
             "success": True,
             "server": server["name"],
             "connected": True,
             "locked": locked,
+            "lock_owner": lock_owner,
             "lock_message": lock_msg,
             "service_state": service_state,
             "status_raw": st_raw,
@@ -1094,13 +1171,53 @@ def op_status(
             "version_raw": ver_info["raw"],
             "res_uploaded": ver_info["res_uploaded"],
             "local_cur_version": psp_cfg["cur_version"],
-            "message": f"已连接 {server['name']} · 服务：{service_state}",
+            "message": summary_msg,
         }
         emitter.emit("status", **snap)
         emitter.emit("result", **snap)
         return snap
     finally:
         ssh.cleanup_askpass()
+
+
+def op_lock_renew(server: dict[str, Any], commands: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Lightweight heartbeat call to renew the 30s `./lock-privsvr` lease over ControlMaster."""
+    ssh = PspSshSession(server)
+    try:
+        user_name = resolve_lock_username(server["ssh_ip"])
+        if "lock-privsvr" not in commands:
+            return {"success": True, "locked": False, "lock_owner": "", "lock_user": user_name, "lock_message": "Command.xml 缺少 lock-privsvr"}
+        lc_cmd = render_command(commands, "lock-privsvr", server["ssh_home"], user_name=user_name)
+        code, out, err = ssh.run(lc_cmd, timeout=15)
+        locked, lock_msg, lock_owner = parse_lock_result(code, (out + "\n" + err).strip(), user_name)
+        return {
+            "success": True,
+            "locked": locked,
+            "lock_owner": lock_owner,
+            "lock_user": user_name,
+            "lock_message": lock_msg,
+        }
+    finally:
+        ssh.cleanup_askpass()
+
+
+def op_disconnect(server: dict[str, Any]) -> dict[str, Any]:
+    """Release remote lockfile if owned by this machine, then close SSH ControlMaster."""
+    ssh = PspSshSession(server)
+    try:
+        user_name = resolve_lock_username(server["ssh_ip"])
+        rel_cmd = (
+            f"cd {shlex.quote(server['ssh_home'])} && "
+            f"if [ -f lockfile ] && [ \"$(head -n 1 lockfile)\" = {shlex.quote(user_name)} ]; then rm -f lockfile; fi"
+        )
+        try:
+            ssh.run(rel_cmd, timeout=8)
+        except Exception:
+            pass
+    finally:
+        ssh.disconnect()
+        ssh.cleanup_askpass()
+    return {"success": True, "message": f"已断开并释放 {server['name']} 锁"}
 
 
 def _wait_service_state(
@@ -1436,7 +1553,7 @@ def op_cmd_run(
         emitter.log("INFO", f"执行命令 {cmd_name}" + (f"（参数：{safe_para}）" if safe_para else "") + "…")
         # For commands that pass a single token (like copy_actor/paste_actor/pack_resource_with_version), quote safely if spaces/parens exist
         rendered_para = shlex.quote(safe_para) if (safe_para and cmd_name in ("pack_resource_with_version", "copy_actor", "paste_actor", "compress-log")) else safe_para
-        script = render_command(commands, cmd_name, server["ssh_home"], cmd_para=rendered_para, user_name=resolve_lock_username())
+        script = render_command(commands, cmd_name, server["ssh_home"], cmd_para=rendered_para, user_name=resolve_lock_username(server["ssh_ip"]))
         code, _ = ssh.run_stream(script, emitter, timeout=900)
         ok = code == 0
         msg = f"命令 {cmd_name} {'执行完成' if ok else f'执行失败 (exit={code})'}"
@@ -1495,6 +1612,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_dc = sub.add_parser("disconnect")
     p_dc.add_argument("--server", required=True)
     p_dc.add_argument("--json", action="store_true")
+
+    p_lr = sub.add_parser("lock-renew")
+    p_lr.add_argument("--server", required=True)
+    p_lr.add_argument("--json", action="store_true")
 
     p_sv = sub.add_parser("service")
     p_sv.add_argument("--server", required=True)
@@ -1563,8 +1684,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             if args.cmd == "status":
                 res = op_status(psp_dir, server, commands, do_lock=args.lock, emitter=emitter)
             elif args.cmd == "disconnect":
-                PspSshSession(server).disconnect()
-                res = {"success": True, "message": f"已断开 {server['name']}"}
+                res = op_disconnect(server)
+            elif args.cmd == "lock-renew":
+                res = op_lock_renew(server, commands)
             elif args.cmd == "service":
                 res = op_service(psp_dir, server, commands, args.action, emitter)
             elif args.cmd == "upload":

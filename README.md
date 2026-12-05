@@ -2,7 +2,7 @@
 
 macOS（Apple Silicon / Metal）上的《逍遥游》Unity 全流程原生工作台：集成了 **Metal / 跨平台 6 模块工程适配**、**卡死监控 Watchdog**、**灵枢原生导表与 BinTools 监听**、**原生提交工具**、**TAPD 看板与置顶浮窗**、**原生 QA 御令台（QAGM）**与**原生 PSP 服务器版本工具**。
 
-**当前版本**: v2.16.0 · 同事上手看 [ONBOARDING.md](ONBOARDING.md) · [Releases](https://github.com/RyanJC0416/XYY_Mac_Helper/releases) · 详细变更见 [CHANGELOG.md](CHANGELOG.md)
+**当前版本**: v2.16.1 · 同事上手看 [ONBOARDING.md](ONBOARDING.md) · [Releases](https://github.com/RyanJC0416/XYY_Mac_Helper/releases) · 详细变更见 [CHANGELOG.md](CHANGELOG.md)
 
 ---
 
@@ -42,7 +42,7 @@ macOS（Apple Silicon / Metal）上的《逍遥游》Unity 全流程原生工作
 ### 6. PSP 服务器版本（`⌘6`）
 
 - **零依赖原生 SSH/资源同步引擎（`Resources/psp/xyy_psp.py` / `Sources/PspClient.swift` / `PspView.swift`）**：不再依赖 CrossOver/Wine，基于 macOS 原生 OpenSSH `ControlMaster` 复用连接与 `SSH_ASKPASS` 安全鉴权，运行时动态读取工作区 `Server.xml` / `Command.xml` / `ButtonCfg.xml` / `ResPathCfg.xml` / `OtherCfg.xml` / `version.cnf`。
-- **4 大工作分区与独立置顶窗**：可搜索服务器选择器与连接锁服；**服务与资源**（启停/暴力启停、纯 Python 原生地形 `split → combine` 合并、结构校验、MD5/XML 去噪增量 `tar.gz` 上传与配表热更/重启、动态 `ButtonCfg.xml` 快捷按钮）；**版本更新**（Trunk/Branch/Res 分类、不删档/删档/自动上传/热更新）；**角色与时间**（存档拷贝粘贴、改服时间、日志压缩、清库）与**终端命令**（带二次确认与本地审计日志）。
+- **4 大工作分区与独立置顶窗**：可搜索服务器选择器、15 秒自动心跳续锁（`{p4user}_{hostname}@{ip}` 对齐原版格式，顶栏直显占用者与断开自动释放）；**服务与资源**（启停/暴力启停、纯 Python 原生地形 `split → combine` 合并、结构校验、MD5/XML 去噪增量 `tar.gz` 上传与配表热更/重启、动态 `ButtonCfg.xml` 快捷按钮）；**版本更新**（Trunk/Branch/Res 分类、不删档/删档/自动上传/热更新）；**角色与时间**（存档拷贝粘贴、改服时间、日志压缩、清库）与**终端命令**（带二次确认与本地审计日志）。
 
 ### 7. Mac 适配（`⌘7`）
 
@@ -125,6 +125,7 @@ bash kill-unity.sh --no-snapshot
 
 | 版本 | 要点 |
 |---|---|
+| **v2.16.1** | **PSP 锁服完整修复**（对齐 `{p4user}_{hostname}@{ip}`、15 秒静默心跳续锁、断开自动释放与占用者直显）+ **修复打包签名静默失败**（`/tmp` 清理扩展属性后正式签名绑定 `Info.plist` 与 `BundleIdentifier`，解决 macOS Sequoia 本地网络权限无法生效问题） |
 | **v2.16.0** | 原生 **PSP 服务器版本工具**（OpenSSH 复用锁服、MD5 增量上传、原生地形合并、版本更新与角色存档）+ 提交工具冲突二次勾选 Force Get（支持不备份直覆）+ 全应用 Apple macOS HIG 悬浮反馈体系 + 关联 TAPD 改为直接替换描述 |
 | **v2.15.0** | 原生 **QA 御令台（QAGM）** 7 大调试模块与独立置顶窗；补齐 `NSLocalNetworkUsageDescription` 本地网络权限声明 |
 | **v2.14.1** | 「Mac 适配」重构为 6 模块分组可搜索面板；公开仓库脱敏（移除所有硬编码路径/密钥/内网地址） |

@@ -120,7 +120,14 @@ private struct PspContentView: View {
         case "stopped": stLabel = "已停止"
         default: stLabel = store.isConnected ? "状态未知" : "未连接"
         }
-        let lockLabel = store.isLocked ? "已锁服" : "未锁服"
+        let lockLabel: String
+        if store.isLocked {
+            lockLabel = "已锁服"
+        } else if !store.lockOwner.isEmpty {
+            lockLabel = "已被 \(store.lockOwner) 锁定"
+        } else {
+            lockLabel = "未锁服"
+        }
         return "\(srv.name) · \(srv.shortAddress) · \(stLabel) · \(lockLabel)"
     }
 
@@ -329,8 +336,14 @@ private struct PspContentView: View {
             }
 
             if store.isLocked {
-                Pill(text: "已锁服", color: .teal)
+                Pill(text: "已锁服 · 自动续期", color: .teal)
+                    .help(store.lockMessage.isEmpty ? "每 15 秒自动续期 30 秒服务端租约" : store.lockMessage)
+            } else if !store.lockOwner.isEmpty {
+                Pill(text: "已被 \(store.lockOwner) 锁定", color: .red)
                     .help(store.lockMessage)
+            } else if store.isConnected {
+                Pill(text: "未锁服", color: .orange)
+                    .help(store.lockMessage.isEmpty ? "当前未持有服务器锁，可点击右上角「重连锁服」" : store.lockMessage)
             }
 
             if let ver = store.status?.version_summary, !ver.isEmpty {
@@ -405,13 +418,8 @@ private struct PspContentView: View {
                             .padding(.vertical, 6)
                             .higHoverRow(selected: selected, cornerRadius: 6, paintSelected: true)
                             .onTapGesture {
-                                store.selectedServerName = srv.name
-                                store.isConnected = false
-                                store.isLocked = false
-                                store.serviceState = "unknown"
-                                store.versions = []
                                 showServerPopover = false
-                                Task { await store.connectAndStatus(workspace: workspaceRoot, lock: true) }
+                                Task { await store.switchServer(to: srv.name, workspace: workspaceRoot) }
                             }
                         }
                     }
